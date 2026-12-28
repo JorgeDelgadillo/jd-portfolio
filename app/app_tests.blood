@@ -1,0 +1,63 @@
+/// Unit tests for Header and HeroContact island reducers.
+namespace portfolio_app
+
+test "header theme follows system preference and toggles cleanly" {
+    let s = header_new("")
+    let cmds = web.Cmds.new<HeaderMsg>()
+
+    assert(!s.is_dark())
+
+    // System switches to dark while preference is .System
+    let changed = header_notify(mut s, 7u32, 3u32, "1", mut cmds)
+    assert(changed)
+    assert(s.is_dark())
+
+    // Toggling from .System (when dark) switches to explicit .Light
+    cmds.clear()
+    let toggled = header_on(mut s, .ToggleTheme, web.Event.empty(), mut cmds)
+    assert(toggled)
+    assert(s.pref == .Light)
+    assert(!s.is_dark())
+
+    // Toggling again switches to explicit .Dark
+    cmds.clear()
+    let toggled2 = header_on(mut s, .ToggleTheme, web.Event.empty(), mut cmds)
+    assert(toggled2)
+    assert(s.pref == .Dark)
+    assert(s.is_dark())
+}
+
+test "header scroll threshold and mobile menu lock" {
+    let s = header_new("")
+    let cmds = web.Cmds.new<HeaderMsg>()
+
+    assert(!s.scrolled)
+    let _ = header_notify(mut s, 17u32, 4u32, "24,0,2000,800", mut cmds)
+    assert(s.scrolled)
+    let _ = header_notify(mut s, 17u32, 4u32, "2,0,2000,800", mut cmds)
+    assert(!s.scrolled)
+
+    cmds.clear()
+    assert(header_on(mut s, .OpenMenu, web.Event.empty(), mut cmds))
+    assert(s.menu_open)
+
+    // Escape closes the mobile menu
+    cmds.clear()
+    assert(header_notify(mut s, 14u32, 6u32, "Escape\tEscape\t0\t0\t0", mut cmds))
+    assert(!s.menu_open)
+}
+
+test "hero contact dropdown toggles and closes on Escape" {
+    let s = hero_contact_new("")
+    let cmds = web.Cmds.new<HeroContactMsg>()
+
+    assert(!s.open)
+    assert(hero_contact_on(mut s, .Toggle, web.Event.empty(), mut cmds))
+    assert(s.open)
+
+    assert(hero_contact_notify(mut s, 14u32, 1u32, "Escape\tEscape\t0\t0\t0", mut cmds))
+    assert(!s.open)
+
+    // Closing when already closed is a no-op
+    assert(!hero_contact_on(mut s, .Close, web.Event.empty(), mut cmds))
+}

@@ -1,0 +1,111 @@
+/// Interactive Hero "Get in touch" dropdown island:
+/// click toggle, outside-click dismissal via full-viewport backdrop, and Escape key handling.
+/// Ported 1-1 from `src/components/Hero/Hero.tsx`.
+namespace portfolio_app
+
+priv const HERO_REQ_KEY: u32 = 1u32
+
+@derive(Copy, Eq, Show)
+pub struct HeroContactState {
+    pub open: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum HeroContactMsg {
+    Toggle
+    Close
+}
+
+pub fn hero_contact_new(_init: str) -> HeroContactState {
+    HeroContactState { open: false }
+}
+
+pub fn hero_contact_init(_s: HeroContactState, mut cmds: web.Cmds<HeroContactMsg>) {
+    cmds.subscribe(HERO_REQ_KEY, "keydown")
+}
+
+pub fn hero_contact_on(
+    mut s: HeroContactState,
+    move msg: HeroContactMsg,
+    _ev: web.Event,
+    mut _cmds: web.Cmds<HeroContactMsg>,
+) -> bool {
+    match msg {
+        .Toggle => {
+            s.open = !s.open
+            true
+        }
+        .Close => {
+            if !s.open { return false }
+            s.open = false
+            true
+        }
+    }
+}
+
+pub fn hero_contact_notify(
+    mut s: HeroContactState,
+    kind: u32,
+    req_id: u32,
+    payload: str,
+    mut _cmds: web.Cmds<HeroContactMsg>,
+) -> bool {
+    match web.HostEvent.decode(kind, req_id, payload) {
+        .WindowKey(id, key) if id == HERO_REQ_KEY => {
+            if key.key == "Escape" && s.open {
+                s.open = false
+                return true
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+pub fn hero_contact_draw(s: HeroContactState, mut v: web.View<HeroContactMsg>) {
+    v.div { v =>
+        v.class("relative")
+
+        v.button { v =>
+            v.type_attr("button")
+            v.on_click(.Toggle)
+            v.class("group inline-flex items-center gap-2 text-[14px] uppercase tracking-[0.16em] font-medium transition-colors duration-300 cursor-pointer text-ink-soft hover:text-ink dark:text-cream-soft dark:hover:text-cream")
+            v.aria("haspopup", "menu")
+            v.aria("expanded", if s.open { "true" } else { "false" })
+            v.text("Get in touch")
+            v.span { v =>
+                v.class("text-[10px] opacity-70")
+                v.text(if s.open { "▲" } else { "▼" })
+            }
+        }
+
+        if s.open {
+            // Transparent full-viewport backdrop for click-outside dismissal (100% pure Blood).
+            v.div { v =>
+                v.class("fixed inset-0 z-40")
+                v.aria_hidden()
+                v.on_click(.Close)
+            }
+
+            v.div { v =>
+                v.class("absolute left-1/2 -translate-x-1/2 mt-6 w-64 rounded-xl border py-2 z-50 bg-parchment-light border-hairline dark:bg-espresso-elevated dark:border-hairline-dark")
+                v.role("menu")
+
+                v.a("mailto:jorgdelgadillo@gmail.com") { v =>
+                    v.class("block px-5 py-3 text-sm transition-colors text-ink-soft hover:text-ink dark:text-cream-soft dark:hover:text-cream")
+                    v.role("menuitem")
+                    v.on_click(.Close)
+                    v.text("Send an email")
+                }
+
+                v.a("https://calendly.com/jorgdelgadillo/30min") { v =>
+                    v.target_blank()
+                    v.class("block px-5 py-3 text-sm transition-colors text-ink-soft hover:text-ink dark:text-cream-soft dark:hover:text-cream")
+                    v.role("menuitem")
+                    v.on_click(.Close)
+                    v.text("Schedule a meeting")
+                }
+            }
+        }
+    }
+}

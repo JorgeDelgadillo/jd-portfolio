@@ -1,0 +1,350 @@
+/// Interactive Header island: sticky scroll state, system/dark/light theme manager
+/// (persisted to `localStorage`), and full-screen mobile overlay menu with body scroll lock.
+/// Ported 1-1 from `src/components/Header/Header.tsx` + `src/ThemeContext.tsx`.
+namespace portfolio_app
+
+priv const REQ_STORAGE_PREF: u32 = 1u32
+priv const REQ_STORAGE_BW: u32 = 2u32
+priv const REQ_MEDIA_DARK: u32 = 3u32
+priv const REQ_SCROLL: u32 = 4u32
+priv const REQ_MEASURE_BODY: u32 = 5u32
+priv const REQ_KEY: u32 = 6u32
+
+@derive(Copy, Eq, Show)
+pub enum ThemePref {
+    System
+    Dark
+    Light
+}
+
+pub fn ThemePref.as_str(p: ThemePref) -> str {
+    match p {
+        .System => "system",
+        .Dark => "dark",
+        .Light => "light",
+    }
+}
+
+pub fn ThemePref.parse(raw: str) -> Option<ThemePref> {
+    let s = raw.trim()
+    if s == "dark" { return .Some(.Dark) }
+    if s == "light" { return .Some(.Light) }
+    if s == "system" { return .Some(.System) }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct HeaderState {
+    pub menu_open: bool
+    pub scrolled: bool
+    pub pref: ThemePref
+    pub system_dark: bool
+    pub pref_loaded: bool
+}
+
+pub fn HeaderState.is_dark(s: HeaderState) -> bool {
+    match s.pref {
+        .System => s.system_dark,
+        .Dark => true,
+        .Light => false,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HeaderMsg {
+    ToggleTheme
+    OpenMenu
+    CloseMenu
+}
+
+pub fn header_new(_init: str) -> HeaderState {
+    HeaderState {
+        menu_open: false,
+        scrolled: false,
+        pref: .System,
+        system_dark: false,
+        pref_loaded: false,
+    }
+}
+
+priv fn apply_theme(s: HeaderState, mut cmds: web.Cmds<HeaderMsg>) {
+    if s.is_dark() {
+        cmds.set_doc_attr("class", "dark")
+        cmds.set_doc_attr("data-theme", "dark")
+    } else {
+        cmds.remove_doc_attr("class")
+        cmds.set_doc_attr("data-theme", "light")
+    }
+}
+
+pub fn header_init(_mut_s: HeaderState, mut cmds: web.Cmds<HeaderMsg>) {
+    cmds.storage_get(REQ_STORAGE_PREF, "theme-preference")
+    cmds.storage_get(REQ_STORAGE_BW, "bw-theme")
+    cmds.match_media(REQ_MEDIA_DARK, "(prefers-color-scheme: dark)")
+    cmds.subscribe(REQ_SCROLL, "scroll")
+    cmds.measure(REQ_MEASURE_BODY, "body")
+    cmds.subscribe(REQ_KEY, "keydown")
+}
+
+pub fn header_on(mut s: HeaderState, move msg: HeaderMsg, _ev: web.Event, mut cmds: web.Cmds<HeaderMsg>) -> bool {
+    match msg {
+        .ToggleTheme => {
+            let next = match s.pref {
+                .System => if s.system_dark { ThemePref.Light } else { ThemePref.Dark },
+                .Dark => ThemePref.Light,
+                .Light => ThemePref.Dark,
+            }
+            s.pref = next
+            s.pref_loaded = true
+            let val = next.as_str()
+            cmds.storage_set("theme-preference", val)
+            cmds.storage_set("bw-theme", val)
+            apply_theme(s, mut cmds)
+            true
+        }
+        .OpenMenu => {
+            if s.menu_open { return false }
+            s.menu_open = true
+            cmds.set_style_sel("body", "overflow", "hidden")
+            true
+        }
+        .CloseMenu => {
+            if !s.menu_open { return false }
+            s.menu_open = false
+            cmds.set_style_sel("body", "overflow", "")
+            true
+        }
+    }
+}
+
+pub fn header_notify(mut s: HeaderState, kind: u32, req_id: u32, payload: str, mut cmds: web.Cmds<HeaderMsg>) -> bool {
+    match web.HostEvent.decode(kind, req_id, payload) {
+        .Storage(id, val) if id == REQ_STORAGE_PREF => {
+            if ThemePref.parse(val) is .Some(p) {
+                s.pref = p
+                s.pref_loaded = true
+                if !(p is .System) {
+                    cmds.storage_set("bw-theme", p.as_str())
+                }
+                apply_theme(s, mut cmds)
+                return true
+            }
+            false
+        }
+        .Storage(id, val) if id == REQ_STORAGE_BW => {
+            if !s.pref_loaded {
+                if ThemePref.parse(val) is .Some(p) {
+                    s.pref = p
+                    s.pref_loaded = true
+                    apply_theme(s, mut cmds)
+                    return true
+                }
+            }
+            false
+        }
+        .Media(id, matches) if id == REQ_MEDIA_DARK => {
+            s.system_dark = matches
+            apply_theme(s, mut cmds)
+            true
+        }
+        .WindowScroll(ev) => {
+            let next = ev.top > 8.0
+            if next == s.scrolled { return false }
+            s.scrolled = next
+            true
+        }
+        .Measure(id, rect) if id == REQ_MEASURE_BODY => {
+            let next = rect.top < -8.0
+            if next == s.scrolled { return false }
+            s.scrolled = next
+            true
+        }
+        .WindowKey(id, key) if id == REQ_KEY => {
+            if key.key == "Escape" && s.menu_open {
+                s.menu_open = false
+                cmds.set_style_sel("body", "overflow", "")
+                return true
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn draw_moon_icon(mut v: web.View<HeaderMsg>) {
+    v.svg("0 0 24 24") { v =>
+        v.attr("fill", "none")
+        v.attr("stroke-width", "1.6")
+        v.attr("stroke", "currentColor")
+        v.class("w-4 h-4 hidden dark:block")
+        v.aria_hidden()
+        v.svg_path_with("M21 12.79A9 9 0 1111.21 3a7 7 0 109.79 9.79z") { v =>
+            v.attr("stroke-linecap", "round")
+            v.attr("stroke-linejoin", "round")
+        }
+    }
+}
+
+priv fn draw_sun_icon(mut v: web.View<HeaderMsg>) {
+    v.svg("0 0 24 24") { v =>
+        v.attr("fill", "none")
+        v.attr("stroke-width", "1.6")
+        v.attr("stroke", "currentColor")
+        v.class("w-4 h-4 block dark:hidden")
+        v.aria_hidden()
+        v.svg_path_with("M12 3v1m0 16v1m8.66-13.66l-.71.71M4.05 19.95l-.71.71M21 12h1M3 12H2m16.24 6.24l-.71-.71M6.34 6.34l-.71-.71") { v =>
+            v.attr("stroke-linecap", "round")
+            v.attr("stroke-linejoin", "round")
+        }
+    }
+}
+
+priv fn draw_nav_link(label: str, href: str, mut v: web.View<HeaderMsg>) {
+    v.a(href) { v =>
+        v.class("text-[13px] uppercase tracking-[0.18em] font-medium transition-colors duration-300 text-ink-soft hover:text-ink dark:text-cream-soft dark:hover:text-cream")
+        v.text(label)
+    }
+}
+
+priv fn draw_mobile_link(label: str, href: str, delay_ms: u64, menu_open: bool, mut v: web.View<HeaderMsg>) {
+    v.a(href) { v =>
+        v.on_click(.CloseMenu)
+        v.class("font-serif text-4xl tracking-tight py-3 border-b transition-all duration-500 text-ink border-hairline dark:text-cream dark:border-hairline-dark")
+        v.style_attr(if menu_open {
+            "animation: vfade-up 0.6s ${delay_ms}ms both"
+        } else {
+            "animation: none"
+        })
+        v.text(label)
+    }
+}
+
+pub fn header_draw(s: HeaderState, mut v: web.View<HeaderMsg>) {
+    let header_cls = if s.scrolled {
+        "w-full fixed top-0 left-0 z-50 transition-all duration-500 bg-parchment/80 dark:bg-espresso/80 border-b border-hairline dark:border-hairline-dark"
+    } else {
+        "w-full fixed top-0 left-0 z-50 transition-all duration-500 border-b border-transparent"
+    }
+
+    v.header { v =>
+        v.class(header_cls)
+        v.style_attr("backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);")
+
+        v.div { v =>
+            v.class("max-w-5xl mx-auto flex items-center justify-between px-6 py-5 md:py-6")
+
+            // Monogram
+            v.a("#hero") { v =>
+                v.class("font-serif text-2xl tracking-tight transition-opacity duration-300 hover:opacity-70 text-ink dark:text-cream")
+                v.text("Jorge")
+                v.span { v =>
+                    v.class("text-sepia dark:text-gold")
+                    v.text(".")
+                }
+            }
+
+            // Desktop nav
+            v.nav { v =>
+                v.class("hidden md:flex items-center gap-10")
+                draw_nav_link("About", "#about", mut v)
+                draw_nav_link("Work", "#experience", mut v)
+                draw_nav_link("Projects", "#projects", mut v)
+                draw_nav_link("Contact", "#footer", mut v)
+
+                v.button { v =>
+                    v.type_attr("button")
+                    v.on_click(.ToggleTheme)
+                    v.class("flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-300 hover:scale-105 cursor-pointer text-ink-soft hover:text-ink dark:text-cream-soft dark:hover:text-cream border-hairline dark:border-hairline-dark")
+                    v.aria_label("Toggle dark mode")
+                    draw_moon_icon(mut v)
+                    draw_sun_icon(mut v)
+                }
+            }
+
+            // Mobile toggle
+            v.button { v =>
+                v.type_attr("button")
+                v.on_click(.OpenMenu)
+                v.class("md:hidden flex flex-col items-end gap-[5px] w-8 h-8 justify-center transition-colors cursor-pointer text-ink-soft dark:text-cream-soft")
+                v.aria_label("Open menu")
+                v.span { v =>
+                    v.class("block h-px transition-all duration-300 bg-ink dark:bg-cream w-6")
+                }
+                v.span { v =>
+                    v.class("block h-px transition-all duration-300 bg-ink dark:bg-cream w-4")
+                }
+            }
+        }
+    }
+
+    // Mobile overlay menu — sibling of <header> so position:fixed is relative to the viewport,
+    // NOT the header's backdrop-filter containing block.
+    let overlay_cls = if s.menu_open {
+        "fixed inset-0 z-[60] md:hidden transition-all duration-500 opacity-100 visible bg-parchment dark:bg-espresso"
+    } else {
+        "fixed inset-0 z-[60] md:hidden transition-all duration-500 opacity-0 invisible bg-parchment dark:bg-espresso"
+    }
+
+    v.div { v =>
+        v.class(overlay_cls)
+        v.aria("hidden", if s.menu_open { "false" } else { "true" })
+
+        v.div { v =>
+            v.class("flex items-center justify-between px-6 py-5")
+            v.span { v =>
+                v.class("font-serif text-2xl tracking-tight text-ink dark:text-cream")
+                v.text("Jorge")
+                v.span { v =>
+                    v.class("text-sepia dark:text-gold")
+                    v.text(".")
+                }
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.on_click(.CloseMenu)
+                v.class("flex items-center justify-center w-8 h-8 cursor-pointer text-ink dark:text-cream")
+                v.aria_label("Close menu")
+                v.svg("0 0 24 24") { v =>
+                    v.class("w-5 h-5")
+                    v.attr("fill", "none")
+                    v.attr("stroke", "currentColor")
+                    v.attr("stroke-width", "1.5")
+                    v.aria_hidden()
+                    v.svg_path_with("M6 18L18 6M6 6l12 12") { v =>
+                        v.attr("stroke-linecap", "round")
+                        v.attr("stroke-linejoin", "round")
+                    }
+                }
+            }
+        }
+
+        v.nav { v =>
+            v.class("flex flex-col px-6 pt-10 gap-2")
+            draw_mobile_link("About", "#about", 100u64, s.menu_open, mut v)
+            draw_mobile_link("Work", "#experience", 180u64, s.menu_open, mut v)
+            draw_mobile_link("Projects", "#projects", 260u64, s.menu_open, mut v)
+            draw_mobile_link("Contact", "#footer", 340u64, s.menu_open, mut v)
+
+            v.button { v =>
+                v.type_attr("button")
+                v.on_click(.ToggleTheme)
+                v.class("mt-10 flex items-center gap-3 text-[13px] uppercase tracking-[0.18em] cursor-pointer text-ink-soft dark:text-cream-soft")
+                v.aria_label("Toggle dark mode")
+                v.span { v =>
+                    v.class("hidden dark:inline")
+                    v.text("Light Mode")
+                }
+                v.span { v =>
+                    v.class("inline dark:hidden")
+                    v.text("Dark Mode")
+                }
+                v.span { v =>
+                    v.class("w-9 h-5 rounded-full border relative border-hairline dark:border-hairline-dark")
+                    v.span { v =>
+                        v.class("absolute top-[2px] w-3.5 h-3.5 rounded-full transition-all duration-300 left-[18px] bg-sepia dark:left-[2px] dark:bg-gold")
+                    }
+                }
+            }
+        }
+    }
+}
