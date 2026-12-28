@@ -6,38 +6,45 @@ on:
     types: [opened, synchronize, reopened]
 
 jobs:
-  npm-checks:
-    name: NPM Build & Lint
+  blood-checks:
+    name: Blood Check, Lint, Test & Build
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld
 
-      - name: Setup npm cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-npm-
+      - name: Install Blood 0.0.25
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o /tmp/install_blood.sh
+          sh /tmp/install_blood.sh --version 0.0.25
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install Tailwind CSS v4 standalone CLI
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.5/tailwindcss-linux-x64 -o "$HOME/.local/bin/tailwindcss"
+          chmod +x "$HOME/.local/bin/tailwindcss"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Run ESLint
-        run: npm run lint
+      - name: Typecheck
+        run: blood check --all-errors app/ site/
 
-      - name: Type check
-        run: npx tsc --noEmit
+      - name: Lint
+        run: blood lint app/ site/
 
-      - name: Build project
-        run: npm run build
+      - name: Run unit tests
+        run: blood test app/app_tests.blood site/site_tests.blood --engine native
+
+      - name: Build static site + WASM islands
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh dist
 
   docker-build:
     name: Docker Build
@@ -61,7 +68,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            VITE_GA_ID=test
+            GA_ID=test
 
       - name: Build Docker image (dev)
         uses: docker/build-push-action@v5
@@ -74,20 +81,20 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
-            VITE_GA_ID=test
+            GA_ID=test
 
   status-check:
     name: All Checks Passed
     runs-on: ubuntu-latest
-    needs: [npm-checks, docker-build]
+    needs: [blood-checks, docker-build]
     if: always()
 
     steps:
       - name: Check if all jobs succeeded
         run: |
-          if [[ "${{ needs.npm-checks.result }}" != "success" ]] || [[ "${{ needs.docker-build.result }}" != "success" ]]; then
+          if [[ "${{ needs.blood-checks.result }}" != "success" ]] || [[ "${{ needs.docker-build.result }}" != "success" ]]; then
             echo "One or more checks failed!"
-            echo "NPM checks: ${{ needs.npm-checks.result }}"
+            echo "Blood checks: ${{ needs.blood-checks.result }}"
             echo "Docker build: ${{ needs.docker-build.result }}"
             exit 1
           fi
