@@ -1,0 +1,104 @@
+/// CSS `url(...)` rebasing for stylesheets that are bundled into a different directory.
+namespace web_build
+
+/// Rewrites the leading `from_prefix` of every CSS `url(...)` target to `to_prefix`.
+///
+/// Handles unquoted, single-quoted, and double-quoted targets with optional whitespace. Leaves
+/// `data:`, `http:`, `https:`, `//`, and `#` targets alone, and never edits comments or strings.
+/// To move `url(./fonts/a.woff2)` into `assets/`, pass `"./fonts/"` and `"../fonts/"`.
+pub fn rewrite_css_urls(css: str, from_prefix: str, to_prefix: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(css.len())
+    let n = css.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = css.byte(i)
+        if b == '/' && css_at(css, i, "/*") {
+            let end = css_comment_end(css, i)
+            out.push_str(css[i..end])
+            i = end
+        } else if b == '"' || b == '\'' {
+            let end = css_string_end(css, i)
+            out.push_str(css[i..end])
+            i = end
+        } else if css_at_ci(css, i, "url(") && (i == 0u64 || !is_css_ident(css.byte(i - 1u64))) {
+            let start = i + 4u64
+            while start < n && is_css_space(css.byte(start)) { start += 1u64 }
+            let end = start
+            if start < n && (css.byte(start) == '"' || css.byte(start) == '\'') {
+                end = css_string_end(css, start)
+                start += 1u64
+            } else {
+                while end < n && css.byte(end) != ')' { end += 1u64 }
+            }
+            out.push_str(css[i..start])
+            if css_at(css, start, from_prefix) && !is_external_css_url(css, start) {
+                out.push_str(to_prefix)
+                start += from_prefix.len()
+            }
+            if start < end { out.push_str(css[start..end]) }
+            i = if start > end { start } else { end }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_external_css_url(css: str, at: u64) -> bool {
+    css_at(css, at, "#") || css_at(css, at, "//") || css_at_ci(css, at, "data:")
+        || css_at_ci(css, at, "http:") || css_at_ci(css, at, "https:")
+}
+
+priv fn css_at(css: str, at: u64, want: str) -> bool {
+    if at + want.len() > css.len() { return false }
+    for i in 0..want.len() {
+        if css.byte(at + i) != want.byte(i) { return false }
+    }
+    true
+}
+
+/// Like `css_at`, ignoring ASCII case. `want` must be lowercase.
+priv fn css_at_ci(css: str, at: u64, want: str) -> bool {
+    if at + want.len() > css.len() { return false }
+    for i in 0..want.len() {
+        if web.to_lower_ascii(css.byte(at + i)) != want.byte(i) { return false }
+    }
+    true
+}
+
+/// Index just past the comment that opens at `at`, or the end of `css`.
+priv fn css_comment_end(css: str, at: u64) -> u64 {
+    let i: u64 = at + 2u64
+    while i < css.len() {
+        if css_at(css, i, "*/") { return i + 2u64 }
+        i += 1u64
+    }
+    css.len()
+}
+
+/// Index just past the string that opens at `at`, or the end of `css`.
+priv fn css_string_end(css: str, at: u64) -> u64 {
+    let quote = css.byte(at)
+    let i: u64 = at + 1u64
+    while i < css.len() {
+        let b = css.byte(i)
+        if b == '\\' {
+            i += 2u64
+        } else if b == quote {
+            return i + 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    css.len()
+}
+
+priv fn is_css_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12u8
+}
+
+priv fn is_css_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '-' || b == '_' || b >= 128u8
+}

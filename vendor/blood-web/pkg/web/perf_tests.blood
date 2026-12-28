@@ -1,0 +1,656 @@
+namespace perf_tests
+
+@derive(Copy, Eq, Show)
+enum PMsg { Click(u32) }
+
+priv fn read_u16_le(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1u64].to_u16() << 8u16)
+}
+
+priv fn read_u32_le(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1u64].to_u32() << 8u32)
+        | (b[at + 2u64].to_u32() << 16u32)
+        | (b[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn read_var(b: [u8], mut p: u64) -> u32 {
+    let val: u32 = 0u32
+    let shift: u32 = 0u32
+    while p < b.len() {
+        let byte = b[p]
+        p += 1u64
+        val = val | ((byte & 127u8).to_u32() << shift)
+        if (byte & 128u8) == 0u8 { break }
+        shift += 7u32
+    }
+    val
+}
+
+priv fn draw_keyed_ids(ids: [u32], mut v: web.View<PMsg>) {
+    v.ul { v =>
+        for i in 0..ids.len() {
+            let id = ids[i]
+            v.li { v =>
+                v.key("k-$id")
+                v.text("$id")
+            }
+        }
+    }
+}
+
+priv fn draw_rich_rows(count: u32, changed_idx: u32, changed_cls: bool, mut v: web.View<PMsg>) {
+    v.tbody { v =>
+        for i in 0..count.to_u64() {
+            let id = i.to_u32()
+            v.tr { v =>
+                v.key("r-$id")
+                v.class(if changed_cls && id == changed_idx { "danger" } else { "row" })
+                v.td { v =>
+                    v.class("col-id")
+                    v.text("$id")
+                }
+                v.td { v =>
+                    v.class("col-lbl")
+                    v.on_click(.Click(id))
+                    v.text(if !changed_cls && id == changed_idx { "updated-$id" } else { "item-$id" })
+                }
+            }
+        }
+    }
+}
+
+test "FLAG_UTF16_OFFSETS encodes UTF-16 code units and isolates OP_CMD bins" {
+    let ops = web.OpBuf.new()
+    // ASCII: "hi" -> 2 bytes, 2 u16 (off=0, len=2)
+    ops.create_text(1u32, "hi")
+    // 2-byte UTF-8: "é" -> 2 bytes, 1 u16 (off=2, len=1)
+    ops.create_text(2u32, "é")
+    // 3-byte UTF-8: "—" (3B, 1 u16) + BOM "\u{FEFF}" (3B, 1 u16) -> 6 bytes, 2 u16 (off=3, len=2)
+    ops.create_text(3u32, "—\u{FEFF}")
+    // 4-byte UTF-8: "😀" -> 4 bytes, 2 u16 (off=5, len=2)
+    ops.create_text(4u32, "😀")
+    // Trailing ASCII: "ok" -> 2 bytes, 2 u16 (off=7, len=2)
+    ops.create_text(5u32, "ok")
+
+    // Commands go to `bins` with byte offsets, never polluting `strs`.
+    ops.cmd_str(web.CMD_SET_TITLE, 1u32, "café")
+    ops.cmd_bytes(web.CMD_BIN_PREFIX, 0u32, [0xAAu8, 0xBBu8])
+    ops.cmd_bytes(web.CMD_AUDIO, 2u32, [0xFFu8, 0x00u8, 0xFEu8])
+
+    let raw = ops.to_vec()
+    let rv = raw.view_of()
+    let flags = read_u16_le(rv, 6u64)
+    assert flags == (web.FLAG_UTF16_OFFSETS | web.FLAG_NON_ASCII | web.FLAG_HAS_BIN_CMD)
+
+    let ops_len = read_u32_le(rv, 8u64).to_u64()
+    let str_len = read_u32_le(rv, 12u64).to_u64()
+    // "hi"(2) + "é"(2) + "—"(3) + BOM(3) + "😀"(4) + "ok"(2) = 16 bytes
+    assert str_len == 16u64
+    let str_base = 16u64 + ops_len
+    let bin_base = str_base + str_len
+    // "café"(5) + prefix(2) + audio(3) = 10 bytes
+    assert rv.len() == bin_base + 10u64
+
+    let p: u64 = 16u64
+    let want_off: [u32; 5] = [0u32, 2u32, 3u32, 5u32, 7u32]
+    let want_len: [u32; 5] = [2u32, 1u32, 2u32, 2u32, 2u32]
+    for i in 0..5u64 {
+        assert rv[p] == web.OP_CREATE_TEXT
+        p += 1u64
+        assert read_var(rv, mut p) == (i + 1u64).to_u32()
+        assert read_var(rv, mut p) == want_off[i]
+        assert read_var(rv, mut p) == want_len[i]
+    }
+
+    // cmd_str: off=0, len=5 (bytes of "café")
+    assert rv[p] == web.OP_CMD && rv[p + 1u64] == web.CMD_SET_TITLE
+    p += 2u64
+    assert read_var(rv, mut p) == 1u32
+    let c0_off = read_var(rv, mut p).to_u64()
+    let c0_len = read_var(rv, mut p).to_u64()
+    assert c0_off == 0u64 && c0_len == 5u64
+    assert std.text.from_utf8_lossy(rv[(bin_base + c0_off)..(bin_base + c0_off + c0_len)]) == "café"
+
+    // cmd_bytes with CMD_BIN_PREFIX: off=5, len=5 ([AA, BB, FF, 00, FE])
+    assert rv[p] == web.OP_CMD && rv[p + 1u64] == web.CMD_AUDIO
+    p += 2u64
+    assert read_var(rv, mut p) == 2u32
+    let c1_off = read_var(rv, mut p).to_u64()
+    let c1_len = read_var(rv, mut p).to_u64()
+    assert c1_off == 5u64 && c1_len == 5u64
+    let want_bin: [u8; 5] = [0xAAu8, 0xBBu8, 0xFFu8, 0x00u8, 0xFEu8]
+    assert rv[(bin_base + c1_off)..(bin_base + c1_off + c1_len)].eq(want_bin)
+    assert p == str_base
+
+    // write_into matches to_vec exactly.
+    let out: [u8; 256] = [0u8; 256]
+    let n = ops.write_into(mut out).to_u64()
+    assert n == rv.len()
+    assert out[0u64..n].eq(rv)
+
+    // clear() resets flags, utf16_len, and bins.
+    ops.clear()
+    ops.create_text(1u32, "a")
+    let r2 = ops.to_vec()
+    let r2v = r2.view_of()
+    assert read_u16_le(r2v, 6u64) == web.FLAG_UTF16_OFFSETS
+    assert r2v.len() == 16u64 + read_u32_le(r2v, 8u64).to_u64() + 1u64
+    let q: u64 = 17u64
+    assert read_var(r2v, mut q) == 1u32
+    assert read_var(r2v, mut q) == 0u32
+    assert read_var(r2v, mut q) == 1u32
+}
+
+test "OP_CLEAR_CHILDREN on clear-many, clear-one, and disjoint replace" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+
+    let v0 = web.View.new<PMsg>()
+    draw_keyed_ids([1u32, 2u32, 3u32, 4u32, 5u32], mut v0)
+    rec.mount(move v0, mut ops)
+
+    // Clear 5 children -> 1 OP_CLEAR_CHILDREN, 0 OP_REMOVE.
+    ops.clear()
+    let v1 = web.View.new<PMsg>()
+    draw_keyed_ids([], mut v1)
+    rec.update(move v1, mut ops)
+    assert ops.count_opcode(web.OP_CLEAR_CHILDREN) == 1u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+
+    // Insert 1 child, then clear 1 child -> 1 OP_REMOVE, 0 OP_CLEAR_CHILDREN.
+    ops.clear()
+    let v2 = web.View.new<PMsg>()
+    draw_keyed_ids([42u32], mut v2)
+    rec.update(move v2, mut ops)
+    ops.clear()
+    let v3 = web.View.new<PMsg>()
+    draw_keyed_ids([], mut v3)
+    rec.update(move v3, mut ops)
+    assert ops.count_opcode(web.OP_REMOVE) == 1u32
+    assert ops.count_opcode(web.OP_CLEAR_CHILDREN) == 0u32
+
+    // Replace 5 keyed children with 5 disjoint keys -> 1 OP_CLEAR_CHILDREN, 0 OP_REMOVE.
+    ops.clear()
+    let v4 = web.View.new<PMsg>()
+    draw_keyed_ids([10u32, 11u32, 12u32, 13u32, 14u32], mut v4)
+    rec.update(move v4, mut ops)
+    ops.clear()
+    let v5 = web.View.new<PMsg>()
+    draw_keyed_ids([20u32, 21u32, 22u32, 23u32, 24u32], mut v5)
+    rec.update(move v5, mut ops)
+    assert ops.count_opcode(web.OP_CLEAR_CHILDREN) == 1u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+}
+
+test "LIS swap, reverse, and prefix/suffix fast paths" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+
+    let ids: Vec<u32> = Vec.with_capacity<u32>(100u64)
+    for i in 0..100u64 { ids.push(i.to_u32()) }
+    let v0 = web.View.new<PMsg>()
+    draw_keyed_ids(ids.view_of(), mut v0)
+    rec.mount(move v0, mut ops)
+
+    // Swap index 1 and index 98 -> at most 2 moves, 0 removes, 0 creates.
+    ids[1u64] = 98u32
+    ids[98u64] = 1u32
+    ops.clear()
+    let v1 = web.View.new<PMsg>()
+    draw_keyed_ids(ids.view_of(), mut v1)
+    rec.update(move v1, mut ops)
+    let moves = ops.count_opcode(web.OP_INSERT_BEFORE) + ops.count_opcode(web.OP_APPEND)
+    assert moves <= 2u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+
+    // Reverse 10 rows -> 9 moves, 0 removes, 0 creates.
+    let r2 = web.Reconciler.new<PMsg>()
+    ops.clear()
+    let va = web.View.new<PMsg>()
+    draw_keyed_ids([0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32], mut va)
+    r2.mount(move va, mut ops)
+    ops.clear()
+    let vb = web.View.new<PMsg>()
+    draw_keyed_ids([9u32, 8u32, 7u32, 6u32, 5u32, 4u32, 3u32, 2u32, 1u32, 0u32], mut vb)
+    r2.update(move vb, mut ops)
+    assert ops.count_opcode(web.OP_INSERT_BEFORE) + ops.count_opcode(web.OP_APPEND) == 9u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+
+    // Prefix/suffix: append 2, insert 2 in middle, remove 2 from middle.
+    let r3 = web.Reconciler.new<PMsg>()
+    ops.clear()
+    let p0 = web.View.new<PMsg>()
+    draw_keyed_ids([1u32, 2u32], mut p0)
+    r3.mount(move p0, mut ops)
+
+    ops.clear()
+    let p1 = web.View.new<PMsg>()
+    draw_keyed_ids([1u32, 2u32, 5u32, 6u32], mut p1)
+    r3.update(move p1, mut ops)
+    assert ops.count_opcode(web.OP_CREATE_EL) == 2u32
+    assert ops.count_opcode(web.OP_INSERT_BEFORE) == 0u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+
+    ops.clear()
+    let p2 = web.View.new<PMsg>()
+    draw_keyed_ids([1u32, 2u32, 3u32, 4u32, 5u32, 6u32], mut p2)
+    r3.update(move p2, mut ops)
+    assert ops.count_opcode(web.OP_CREATE_EL) == 2u32
+    assert ops.count_opcode(web.OP_INSERT_BEFORE) == 2u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+
+    ops.clear()
+    let p3 = web.View.new<PMsg>()
+    draw_keyed_ids([1u32, 2u32, 5u32, 6u32], mut p3)
+    r3.update(move p3, mut ops)
+    assert ops.count_opcode(web.OP_REMOVE) == 2u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+    assert ops.count_opcode(web.OP_INSERT_BEFORE) == 0u32
+}
+
+test "auto-template cloning emits OP_DEF_TEMPLATE once and patches exact DFS dids" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+
+    // Mount empty <tbody> (did = 1).
+    let v0 = web.View.new<PMsg>()
+    draw_rich_rows(0u32, 999u32, false, mut v0)
+    rec.mount(move v0, mut ops)
+
+    // Insert 10 identical-shape 5-node rows: tr, td, text(id), td, text(lbl).
+    // Row i gets base_did = 2 + 5 * i; label text node is base_did + 4.
+    ops.clear()
+    let v1 = web.View.new<PMsg>()
+    draw_rich_rows(10u32, 999u32, false, mut v1)
+    rec.update(move v1, mut ops)
+    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 1u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 10u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+    assert ops.count_opcode(web.OP_BIND_EVENT) == 10u32
+
+    let row3_root_did: u32 = 2u32 + 5u32 * 3u32
+    let row3_lbl_did: u32 = row3_root_did + 4u32
+
+    // Change row 3's label text -> 1 OP_SET_TEXT on row3_lbl_did.
+    ops.clear()
+    let v2 = web.View.new<PMsg>()
+    draw_rich_rows(10u32, 3u32, false, mut v2)
+    rec.update(move v2, mut ops)
+    assert ops.count == 1u32
+    assert ops.count_opcode(web.OP_SET_TEXT) == 1u32
+    let raw_t = ops.to_vec()
+    let rtv = raw_t.view_of()
+    let pt: u64 = 16u64
+    assert rtv[pt] == web.OP_SET_TEXT
+    pt += 1u64
+    assert read_var(rtv, mut pt) == row3_lbl_did
+
+    // Change row 3's class (keeping text back to normal via fresh update) -> check OP_SET_ATTR on row3_root_did.
+    ops.clear()
+    let v3 = web.View.new<PMsg>()
+    draw_rich_rows(10u32, 3u32, true, mut v3)
+    rec.update(move v3, mut ops)
+    assert ops.count_opcode(web.OP_SET_ATTR) == 1u32
+    let raw_a = ops.to_vec()
+    let rav = raw_a.view_of()
+    let pa: u64 = 16u64
+    assert rav[pa] == web.OP_SET_ATTR
+    pa += 1u64
+    assert read_var(rav, mut pa) == row3_root_did
+
+    // Stateless web.diff keeps emitting plain OP_CREATE_EL.
+    let s0 = web.View.new<PMsg>()
+    let s1 = web.View.new<PMsg>()
+    draw_rich_rows(0u32, 999u32, false, mut s0)
+    draw_rich_rows(6u32, 999u32, false, mut s1)
+    ops.clear()
+    web.diff(s0, s1, mut ops)
+    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 0u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 18u32
+}
+
+test "auto-template cloning falls back for table, adjacent text, is_prop, and svg" {
+    // 1. table tag
+    let r1 = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+    let e1 = web.View.new<PMsg>()
+    e1.div { _ => }
+    r1.mount(move e1, mut ops)
+    ops.clear()
+    let t1 = web.View.new<PMsg>()
+    t1.div { v =>
+        for i in 0..4u64 {
+            v.table { v => v.key("t-$i"); v.tr { v => v.td { v => v.text("$i") } } }
+        }
+    }
+    r1.update(move t1, mut ops)
+    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 0u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 12u32
+
+    // 2. adjacent text siblings
+    let r2 = web.Reconciler.new<PMsg>()
+    ops.clear()
+    let e2 = web.View.new<PMsg>()
+    e2.div { _ => }
+    r2.mount(move e2, mut ops)
+    ops.clear()
+    let t2 = web.View.new<PMsg>()
+    t2.div { v =>
+        for i in 0..4u64 {
+            v.div { v => v.key("a-$i"); v.text("x"); v.text("$i") }
+        }
+    }
+    r2.update(move t2, mut ops)
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 4u32
+
+    // 3. is_prop attr
+    let r3 = web.Reconciler.new<PMsg>()
+    ops.clear()
+    let e3 = web.View.new<PMsg>()
+    e3.div { _ => }
+    r3.mount(move e3, mut ops)
+    ops.clear()
+    let t3 = web.View.new<PMsg>()
+    t3.div { v =>
+        for i in 0..4u64 {
+            v.div { v =>
+                v.key("p-$i")
+                v.span { v => v.text("$i") }
+                v.input { v => v.value_prop("v") }
+            }
+        }
+    }
+    r3.update(move t3, mut ops)
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 12u32
+
+    // 4. svg subtree
+    let r4 = web.Reconciler.new<PMsg>()
+    ops.clear()
+    let e4 = web.View.new<PMsg>()
+    e4.div { _ => }
+    r4.mount(move e4, mut ops)
+    ops.clear()
+    let t4 = web.View.new<PMsg>()
+    t4.div { v =>
+        for i in 0..4u64 {
+            v.div { v =>
+                v.key("s-$i")
+                v.svg("0 0 10 10") { v => v.svg_path("M0 0") }
+            }
+        }
+    }
+    r4.update(move t4, mut ops)
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 4u32
+    assert ops.count_opcode(web.OP_CREATE_SVG) == 8u32
+}
+
+priv fn draw_memo_rows(ids: [u32], changed_id: u32, changed_rev: u64, mut calls: u32, mut v: web.View<PMsg>) {
+    v.tbody { v =>
+        for i in 0..ids.len() {
+            let id = ids[i]
+            let rev = if id == changed_id { changed_rev } else { 1u64 }
+            v.memo(id.to_u64(), rev) { v =>
+                calls += 1u32
+                v.tr { v =>
+                    v.class("row")
+                    v.td { v =>
+                        v.class("col-id")
+                        v.text("$id")
+                    }
+                    v.td { v =>
+                        v.class("col-lbl")
+                        v.on_click(.Click(id))
+                        v.text("item-$id-r$rev")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn memo_find_slot(rec: web.Reconciler<PMsg>, want: PMsg, max_slot: u32) -> Option<u32> {
+    for s in 0..max_slot {
+        match rec.binding_at(s) {
+            .Some((msg, _)) => { if msg == want { return .Some(s) } }
+            .None => (),
+        }
+    }
+    .None
+}
+
+test "View.memo skips building unchanged rows and uses auto-template cloning" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+
+    // Mount empty <tbody> first so inserting 10 rows exercises create_batch with 0 OP_CREATE_EL.
+    let v0 = rec.begin_view()
+    v0.tbody { _ => }
+    rec.mount(move v0, mut ops)
+
+    let ids: Vec<u32> = []
+    for i in 0..10u32 { ids.push(i + 1u32) }
+
+    // First update: all 10 rows built, 1 OP_DEF_TEMPLATE + 10 OP_CLONE_SEQ, 0 OP_CREATE_EL.
+    ops.clear()
+    let calls: u32 = 0u32
+    let v1 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 0u32, 1u64, mut calls, mut v1)
+    rec.update(move v1, mut ops)
+    assert calls == 10u32
+    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 1u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 10u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+    assert ops.count_opcode(web.OP_BIND_EVENT) == 10u32
+
+    // Second update: change only row 3's rev -> only 1 body call and 1 OP_SET_TEXT.
+    ops.clear()
+    calls = 0u32
+    let v2 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 3u32, 2u64, mut calls, mut v2)
+    rec.update(move v2, mut ops)
+    assert calls == 1u32
+    assert ops.count == 1u32
+    assert ops.count_opcode(web.OP_SET_TEXT) == 1u32
+
+    // Third update: nothing changed -> 0 body calls and 0 ops.
+    ops.clear()
+    calls = 0u32
+    let v3 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 3u32, 2u64, mut calls, mut v3)
+    rec.update(move v3, mut ops)
+    assert calls == 0u32
+    assert ops.count == 0u32
+
+    // Abandoned begin_view() does not lose mounted revision tracking.
+    let _abandoned = rec.begin_view()
+    ops.clear()
+    calls = 0u32
+    let v4 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 3u32, 2u64, mut calls, mut v4)
+    rec.update(move v4, mut ops)
+    assert calls == 0u32
+    assert ops.count == 0u32
+}
+
+test "View.memo event dispatch resolves main and memo slots without same-batch reuse" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+
+    // Mount a main-view button (Click(900)) + 3 memo rows (1, 2, 3).
+    let v0 = rec.begin_view()
+    v0.div { v =>
+        v.button { v => v.on_click(.Click(900u32)); v.text("go") }
+        v.tbody { v =>
+            for id in 1u32..4u32 {
+                v.memo(id.to_u64(), 1u64) { v =>
+                    v.tr { v => v.on_click(.Click(id)); v.text("r$id") }
+                }
+            }
+        }
+    }
+    rec.mount(move v0, mut ops)
+
+    let main_slot = memo_find_slot(rec, .Click(900u32), 16u32) ?? 999u32
+    let s1 = memo_find_slot(rec, .Click(1u32), 16u32) ?? 999u32
+    let s2 = memo_find_slot(rec, .Click(2u32), 16u32) ?? 999u32
+    let s3 = memo_find_slot(rec, .Click(3u32), 16u32) ?? 999u32
+    assert main_slot < 16u32 && s1 < 16u32 && s2 < 16u32 && s3 < 16u32
+    assert rec.binding_index(main_slot).is_some()
+    assert rec.binding_index(s1).is_none()
+
+    // Patch row 2 (new msg Click(20)), remove row 1, append row 4 in ONE batch.
+    // Row 4 MUST NOT reuse s1 freed in the same batch; row 2 keeps s2; row 3 keeps s3.
+    ops.clear()
+    let v1 = rec.begin_view()
+    v1.div { v =>
+        v.button { v => v.on_click(.Click(900u32)); v.text("go") }
+        v.tbody { v =>
+            v.memo(2u64, 2u64) { v =>
+                v.tr { v => v.on_click(.Click(20u32)); v.text("r2-new") }
+            }
+            v.memo(3u64, 1u64) { v =>
+                v.tr { v => v.on_click(.Click(3u32)); v.text("r3") }
+            }
+            v.memo(4u64, 1u64) { v =>
+                v.tr { v => v.on_click(.Click(4u32)); v.text("r4") }
+            }
+        }
+    }
+    rec.update(move v1, mut ops)
+
+    assert rec.binding_at(s1).is_none()
+    assert rec.binding_at(main_slot) == .Some((PMsg.Click(900u32), web.EVENT_CLICK))
+    assert rec.binding_at(s2) == .Some((PMsg.Click(20u32), web.EVENT_CLICK))
+    assert rec.binding_at(s3) == .Some((PMsg.Click(3u32), web.EVENT_CLICK))
+    let s4 = memo_find_slot(rec, .Click(4u32), 16u32) ?? 999u32
+    assert s4 < 16u32 && s4 != s1
+
+    // Next batch: append row 5 -> now s1 IS eligible for reuse.
+    ops.clear()
+    let v2 = rec.begin_view()
+    v2.div { v =>
+        v.button { v => v.on_click(.Click(900u32)); v.text("go") }
+        v.tbody { v =>
+            v.memo(2u64, 2u64) { v => v.tr { v => v.on_click(.Click(20u32)); v.text("r2-new") } }
+            v.memo(3u64, 1u64) { v => v.tr { v => v.on_click(.Click(3u32)); v.text("r3") } }
+            v.memo(4u64, 1u64) { v => v.tr { v => v.on_click(.Click(4u32)); v.text("r4") } }
+            v.memo(5u64, 1u64) { v => v.tr { v => v.on_click(.Click(5u32)); v.text("r5") } }
+        }
+    }
+    rec.update(move v2, mut ops)
+    assert rec.binding_at(s1) == .Some((PMsg.Click(5u32), web.EVENT_CLICK))
+
+    // Remove the parent <tbody> containing all memo rows -> all memo slots freed, main slot kept.
+    ops.clear()
+    let v3 = rec.begin_view()
+    v3.div { v =>
+        v.button { v => v.on_click(.Click(900u32)); v.text("go") }
+    }
+    rec.update(move v3, mut ops)
+    assert rec.binding_at(main_slot) == .Some((PMsg.Click(900u32), web.EVENT_CLICK))
+    assert rec.binding_at(s1).is_none()
+    assert rec.binding_at(s2).is_none()
+    assert rec.binding_at(s3).is_none()
+    assert rec.binding_at(s4).is_none()
+}
+
+test "View.memo swap, remove, append, disjoint replace, and clear" {
+    let rec = web.Reconciler.new<PMsg>()
+    let ops = web.OpBuf.new()
+    let ids: Vec<u32> = []
+    for i in 0..100u32 { ids.push(i + 1u32) }
+
+    let calls: u32 = 0u32
+    let v0 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 0u32, 1u64, mut calls, mut v0)
+    rec.mount(move v0, mut ops)
+    assert calls == 100u32
+
+    // Swap row 1 and row 98 of 100 -> 0 body calls and <= 2 move ops.
+    let tmp = ids[1u64]
+    ids[1u64] = ids[98u64]
+    ids[98u64] = tmp
+    ops.clear()
+    calls = 0u32
+    let v1 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 0u32, 1u64, mut calls, mut v1)
+    rec.update(move v1, mut ops)
+    assert calls == 0u32
+    let moves = ops.count_opcode(web.OP_INSERT_BEFORE) + ops.count_opcode(web.OP_APPEND)
+    assert moves <= 2u32
+    assert ops.count_opcode(web.OP_REMOVE) == 0u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 0u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 0u32
+
+    // Remove one row in the middle (index 50) -> 0 body calls, 1 OP_REMOVE.
+    let removed_id = ids.remove(50u64) catch { NotFound { .. } => 0u32 }
+    let removed_slot = memo_find_slot(rec, .Click(removed_id), 200u32) ?? 999u32
+    assert removed_slot < 200u32
+    ops.clear()
+    calls = 0u32
+    let v2 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 0u32, 1u64, mut calls, mut v2)
+    rec.update(move v2, mut ops)
+    assert calls == 0u32
+    assert ops.count_opcode(web.OP_REMOVE) == 1u32
+    assert rec.binding_at(removed_slot).is_none()
+
+    // Append 5 new rows -> 5 body calls, 5 OP_CLONE_SEQ (reusing existing template!).
+    for i in 101u32..106u32 { ids.push(i) }
+    ops.clear()
+    calls = 0u32
+    let v3 = rec.begin_view()
+    draw_memo_rows(ids.view_of(), 0u32, 1u64, mut calls, mut v3)
+    rec.update(move v3, mut ops)
+    assert calls == 5u32
+    assert ops.count_opcode(web.OP_DEF_TEMPLATE) == 0u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 5u32
+
+    // Disjoint replace with 6 brand-new rows -> 1 OP_CLEAR_CHILDREN, 6 body calls, 6 OP_CLONE_SEQ.
+    let fresh: [u32; 6] = [501u32, 502u32, 503u32, 504u32, 505u32, 506u32]
+    let old_s1 = memo_find_slot(rec, .Click(1u32), 200u32) ?? 999u32
+    ops.clear()
+    calls = 0u32
+    let v4 = rec.begin_view()
+    draw_memo_rows(fresh, 0u32, 1u64, mut calls, mut v4)
+    rec.update(move v4, mut ops)
+    assert calls == 6u32
+    assert ops.count_opcode(web.OP_CLEAR_CHILDREN) == 1u32
+    assert ops.count_opcode(web.OP_CLONE_SEQ) == 6u32
+    assert rec.binding_at(old_s1).is_none()
+    let s501 = memo_find_slot(rec, .Click(501u32), 200u32) ?? 999u32
+    assert s501 < 200u32
+
+    // Clear all -> 1 OP_CLEAR_CHILDREN, 0 body calls, s501 freed.
+    ops.clear()
+    calls = 0u32
+    let v5 = rec.begin_view()
+    draw_memo_rows([], 0u32, 1u64, mut calls, mut v5)
+    rec.update(move v5, mut ops)
+    assert calls == 0u32
+    assert ops.count_opcode(web.OP_CLEAR_CHILDREN) == 1u32
+    assert rec.binding_at(s501).is_none()
+}
+
+test "View.memo renders inline on plain View.new() for Static and Resumable SSR" {
+    let v = web.View.new<PMsg>()
+    v.ul { v =>
+        v.memo(1u64, 1u64) { v =>
+            v.li { v => v.text("alpha") }
+        }
+        v.memo(2u64, 1u64) { v =>
+            v.li { v => v.text("beta") }
+        }
+    }
+    assert v.render_html(.Static) == "<ul><li>alpha</li><li>beta</li></ul>"
+    let res = v.render_html(.Resumable)
+    assert res == "<ul data-b=\"1\"><li data-b=\"2\"><!--b:3-->alpha</li><li data-b=\"4\"><!--b:5-->beta</li></ul>"
+}
