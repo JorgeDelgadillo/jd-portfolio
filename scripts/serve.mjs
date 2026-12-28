@@ -27,11 +27,19 @@ const MIME = {
 };
 
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
-  let filePath = path.resolve(rootDir, "." + urlPath);
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad Request");
+    return;
+  }
 
-  if (!filePath.startsWith(rootDir)) {
-    res.writeHead(403);
+  let filePath = path.resolve(rootDir, "." + urlPath);
+  const rel = path.relative(rootDir, filePath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Forbidden");
     return;
   }
