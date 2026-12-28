@@ -6,6 +6,8 @@ npm-debug.log
 .env.local
 .env*.local
 dist
+target
+.blood
 build
 coverage
 .vscode

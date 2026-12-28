@@ -1,110 +1,50 @@
-
-
 # JD Portfolio
 
-A modern portfolio built with React, TypeScript, and Vite.
+A personal portfolio refactored 1-to-1 into the **[Blood](https://github.com/anomalyco/blood)** programming language using **[blood-web](https://github.com/anomalyco/blood-web)** (SSG + resumable WebAssembly islands) and **Tailwind CSS v4** (standalone CLI, zero Node/npm/Vite required).
 
-## 🚀 Quick Start
+## Architecture
 
-### Prerequisites
+- **`site/` (`portfolio_site`)** — Static Site Generator in Blood: pre-renders the full HTML document (SEO metadata, Open Graph, Twitter Card, JSON-LD `@graph`, Google Fonts, and all static sections: `Hero`, `About`, `Experience`, `FeaturedProjects`, `Footer`) with content-hashed assets.
+- **`app/` (`portfolio_app`)** — Freestanding, zero-import `wasm32-unknown-unknown` shared module hosting the two interactive islands that hydrate in place over server HTML:
+  - `header`: sticky scroll state, system/dark/light theme manager (`localStorage` + `prefers-color-scheme`), and mobile fullscreen overlay menu with body scroll lock.
+  - `hero-contact`: "Get in touch" dropdown with click-outside dismissal and `Escape` key handling.
+- **`styles/input.css`** — Vintage parchment/espresso design system compiled by Tailwind CSS v4 standalone CLI.
+- **`vendor/blood-web/`** — Pinned `pkg/web`, `pkg/web_build`, and `js/blood-dom.min.js` runtime from `anomalyco/blood-web`.
 
-- Docker and Docker Compose installed
-- Node.js 22+ (for local development)
+## Prerequisites
 
-### Docker Deployment (Recommended)
+- **Blood `0.0.25`** (`curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh`)
+- **Clang 16+ & LLD (`wasm-ld`)** (`sudo apt install clang lld`)
+- **Tailwind CSS v4 standalone CLI** (`tailwindcss` on `PATH`)
 
-1. **Clone the repository:**
-  ```bash
-  git clone https://github.com/<your-username>/jd-portfolio.git
-  cd jd-portfolio
-  ```
+## Local Development & Verification
 
-2. **Build and run with Docker Compose:**
-  ```bash
-  VITE_GA_ID=G-XXXXXXX docker-compose up --build
-  ```
+```sh
+# Typecheck, lint, and run Blood unit tests
+blood check --all-errors app/ site/
+blood lint app/ site/
+blood test app/app_tests.blood site/site_tests.blood --engine native
 
-3. **Access the application:**
-  Open your browser and visit [http://localhost:5173](http://localhost:5173)
+# Full build (CSS + portfolio.wasm + SSG -> dist/)
+./scripts/build.sh dist
 
-4. **Stop the application:**
-  ```bash
-  docker-compose down
-  ```
-
-### Alternative Docker Commands
-
-```bash
-docker build --build-arg VITE_GA_ID=G-XXXXXXX -t jd-portfolio .
-docker run -p 5173:5173 jd-portfolio
+# Build and preview locally (default port 4173)
+./scripts/dev.sh 4173
 ```
 
-### Local Development
+## Docker Deployment
 
-1. **Install dependencies:**
-  ```bash
-  npm install
-  ```
-
-2. **Start development server:**
-  ```bash
-  npm run dev
-  ```
-
-3. **Build for production:**
-  ```bash
-  npm run build
-  ```
-
-4. **Preview production build:**
-  ```bash
-  npm run preview
-  ```
-
-## 🛠️ Tech Stack
-
-- **Frontend:** React 19
-- **Language:** TypeScript
-- **Build Tool:** Vite
-- **Styling:** Tailwind CSS 4
-- **Linting:** ESLint
-- **Containerization:** Docker
-
-## 📦 Available Scripts
-
-- `npm run dev` — Start development server
-- `npm run build` — Build for production
-- `npm run lint` — Run ESLint
-- `npm run preview` — Preview production build
-
-## 🔧 Development Notes
-
-### Theme / Dark Mode
-
-The app now defaults to the user's OS color scheme (via prefers-color-scheme). If a user toggles the theme in the UI, that choice is saved in localStorage and will override the system preference on subsequent visits. To clear a stored preference, remove the `theme-preference` key from localStorage in the browser console:
-
-```js
-localStorage.removeItem('theme-preference')
+```sh
+GA_ID=G-XXXXXXX docker-compose up --build
 ```
 
-### ESLint Configuration
+Production builds compile everything in a multi-stage Dockerfile and serve the generated static files from `nginx:stable-alpine` behind Traefik.
 
-TypeScript ESLint is used with recommended rules. For stricter linting, expand your config in `eslint.config.js` as needed.
+## Environment Variables
 
-### React-Specific Linting
+- `GA_ID` (or `VITE_GA_ID` for backwards compatibility) — Optional Google Analytics 4 Measurement ID embedded at build time.
+- `BUILD_YEAR` — Optional copyright year override (defaults to current year in `scripts/build.sh`).
 
-React and React DOM lint rules are enabled via `eslint-plugin-react-x` and `eslint-plugin-react-dom`.
+## License
 
-## 🚢 Production Deployment
-
-Build and deploy the Docker image to any Docker-compatible hosting service (AWS ECS/EKS, Google Cloud Run, DigitalOcean, etc.).
-
-## ⚙️ Environment Variables
-
-The app runs on port 5173 by default. Adjust ports in `docker-compose.yml` or `Dockerfile` as needed.
-
-- `VITE_GA_ID` — Google Analytics Measurement ID (e.g. `G-AAAAAAA`). Provide it at build time so analytics is embedded in the static bundle. For Docker builds use `--build-arg VITE_GA_ID=...` or set the related environment variable before `docker-compose up --build`.
-
-## 📝 License
-
-This project is private and proprietary.
+This project is private and proprietary. Vendored `blood-web` files under `vendor/blood-web/` remain MIT licensed.

@@ -1,0 +1,12 @@
+/// Shared multi-island WASM module for jd-portfolio (Header + Hero contact menu).
+Package {
+    name: "portfolio_app"
+    src: "."
+    entry: "portfolio_app.root"
+    deps: [
+        Dep { name: "web", caps: [] }
+    ]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_*"] }
+}

@@ -6,16 +6,10 @@ services:
       dockerfile: Dockerfile
       target: dev
       args:
+        GA_ID: ${GA_ID:-}
         VITE_GA_ID: ${VITE_GA_ID:-}
     ports:
       - "5173:5173"
-    volumes:
-      - .:/app:z
-      - node_modules:/app/node_modules
-    environment:
-      - NODE_ENV=development
-      - CHOKIDAR_USEPOLLING=true
-    command: ["npm", "run", "dev"]
 
   prod:
     build:
@@ -23,12 +17,11 @@ services:
       dockerfile: Dockerfile
       target: production
       args:
+        GA_ID: ${GA_ID:-}
         VITE_GA_ID: ${VITE_GA_ID:-}
     # Expose internal port only; Traefik will route externally via 80/443
     expose:
       - "80"
-    environment:
-      - NODE_ENV=production
     command: ["nginx", "-g", "daemon off;"]
     networks:
       - dokploy-network
@@ -45,9 +38,6 @@ services:
       - traefik.http.routers.portfolio-http.entrypoints=web
       - traefik.http.routers.portfolio-http.middlewares=redirect-to-https
       - traefik.http.middlewares.redirect-to-https.redirectscheme.scheme=https
-
-volumes:
-  node_modules:
 
 networks:
   dokploy-network:

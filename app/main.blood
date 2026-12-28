@@ -1,0 +1,211 @@
+/// Shared multi-island WASM entry registry for jd-portfolio.
+/// One compiled `portfolio.wasm` hosts both the `header` and `hero-contact` islands.
+namespace portfolio_app
+
+pub enum Slot {
+    Header(web.IslandHost<HeaderState, HeaderMsg>)
+    HeroContact(web.IslandHost<HeroContactState, HeroContactMsg>)
+}
+
+priv fn open_slot(entry: str, init: str) -> Slot {
+    if entry == "hero-contact" {
+        return Slot.HeroContact(web.IslandHost.new<HeroContactState, HeroContactMsg>(hero_contact_new(init)))
+    }
+    Slot.Header(web.IslandHost.new<HeaderState, HeaderMsg>(header_new(init)))
+}
+
+priv fn mount_host<S: std.Storable, M: std.Storable>(
+    move h: web.IslandHost<S, M>,
+    init: fn(S, mut web.Cmds<M>) -> (),
+    draw: fn(S, mut web.View<M>) -> (),
+    mut out: [u8],
+) -> (web.IslandHost<S, M>, u32) {
+    h.cmds.clear()
+    init(h.state, mut h.cmds)
+    let v = web.View.new<M>()
+    draw(h.state, mut v)
+    let n = h.mount(move v, mut out)
+    (move h, n)
+}
+
+priv fn resume_host<S: std.Storable, M: std.Storable>(
+    move h: web.IslandHost<S, M>,
+    init: fn(S, mut web.Cmds<M>) -> (),
+    draw: fn(S, mut web.View<M>) -> (),
+    mut out: [u8],
+) -> (web.IslandHost<S, M>, u32) {
+    h.cmds.clear()
+    init(h.state, mut h.cmds)
+    let v = web.View.new<M>()
+    draw(h.state, mut v)
+    let n = h.resume(move v, mut out)
+    (move h, n)
+}
+
+priv fn event_host<S: std.Storable, M: Copy + std.Storable>(
+    move h: web.IslandHost<S, M>,
+    slot_idx: u32,
+    val: str,
+    on: fn(mut S, move M, web.Event, mut web.Cmds<M>) -> bool,
+    draw: fn(S, mut web.View<M>) -> (),
+    mut out: [u8],
+) -> (web.IslandHost<S, M>, u32) {
+    let n = h.dispatch(slot_idx, val, on, draw, mut out)
+    (move h, n)
+}
+
+priv fn notify_host<S: std.Storable, M: std.Storable>(
+    move h: web.IslandHost<S, M>,
+    kind: u32,
+    req_id: u32,
+    payload: str,
+    notify: fn(mut S, u32, u32, str, mut web.Cmds<M>) -> bool,
+    draw: fn(S, mut web.View<M>) -> (),
+    mut out: [u8],
+) -> (web.IslandHost<S, M>, u32) {
+    h.cmds.clear()
+    let dirty = notify(mut h.state, kind, req_id, payload, mut h.cmds)
+    let n = if dirty {
+        let v = web.View.new<M>()
+        draw(h.state, mut v)
+        h.commit(move v, mut out)
+    } else {
+        h.emit_cmds_only(mut out)
+    }
+    (move h, n)
+}
+
+priv fn slot_mount(move slot: Slot, mut out: [u8]) -> (Slot, u32) {
+    match slot {
+        .Header(h) => {
+            let (h2, n) = mount_host<HeaderState, HeaderMsg>(move h, header_init, header_draw, mut out)
+            (Slot.Header(move h2), n)
+        }
+        .HeroContact(h) => {
+            let (h2, n) = mount_host<HeroContactState, HeroContactMsg>(move h, hero_contact_init, hero_contact_draw, mut out)
+            (Slot.HeroContact(move h2), n)
+        }
+    }
+}
+
+priv fn slot_resume(move slot: Slot, mut out: [u8]) -> (Slot, u32) {
+    match slot {
+        .Header(h) => {
+            let (h2, n) = resume_host<HeaderState, HeaderMsg>(move h, header_init, header_draw, mut out)
+            (Slot.Header(move h2), n)
+        }
+        .HeroContact(h) => {
+            let (h2, n) = resume_host<HeroContactState, HeroContactMsg>(move h, hero_contact_init, hero_contact_draw, mut out)
+            (Slot.HeroContact(move h2), n)
+        }
+    }
+}
+
+priv fn slot_event(move slot: Slot, slot_idx: u32, val: str, mut out: [u8]) -> (Slot, u32) {
+    match slot {
+        .Header(h) => {
+            let (h2, n) = event_host<HeaderState, HeaderMsg>(move h, slot_idx, val, header_on, header_draw, mut out)
+            (Slot.Header(move h2), n)
+        }
+        .HeroContact(h) => {
+            let (h2, n) = event_host<HeroContactState, HeroContactMsg>(move h, slot_idx, val, hero_contact_on, hero_contact_draw, mut out)
+            (Slot.HeroContact(move h2), n)
+        }
+    }
+}
+
+priv fn slot_notify(move slot: Slot, kind: u32, req_id: u32, payload: str, mut out: [u8]) -> (Slot, u32) {
+    match slot {
+        .Header(h) => {
+            let (h2, n) = notify_host<HeaderState, HeaderMsg>(move h, kind, req_id, payload, header_notify, header_draw, mut out)
+            (Slot.Header(move h2), n)
+        }
+        .HeroContact(h) => {
+            let (h2, n) = notify_host<HeroContactState, HeroContactMsg>(move h, kind, req_id, payload, hero_contact_notify, hero_contact_draw, mut out)
+            (Slot.HeroContact(move h2), n)
+        }
+    }
+}
+
+priv fn slot_flush(move slot: Slot, mut out: [u8]) -> (Slot, u32) {
+    match slot {
+        .Header(h) => {
+            let n = h.flush(mut out)
+            (Slot.Header(h), n)
+        }
+        .HeroContact(h) => {
+            let n = h.flush(mut out)
+            (Slot.HeroContact(h), n)
+        }
+    }
+}
+
+@export("bw_open_entry")
+pub fn bw_open_entry(entry_bytes: [u8], state_bytes: [u8]) -> u64 {
+    let entry = std.text.from_utf8_lossy(entry_bytes)
+    let init = std.text.from_utf8_lossy(state_bytes)
+    std.hot.box_new<Slot>(open_slot(entry, init))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<Slot>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let (next, n) = slot_mount(move slot, mut out)
+    let _ = std.hot.try_box_put<Slot>(handle, move next)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let (next, n) = slot_resume(move slot, mut out)
+    let _ = std.hot.try_box_put<Slot>(handle, move next)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot_idx: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    let (next, n) = slot_event(move slot, slot_idx, val, mut out)
+    let _ = std.hot.try_box_put<Slot>(handle, move next)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let data = std.text.from_utf8_lossy(payload)
+    let (next, n) = slot_notify(move slot, kind, req_id, data, mut out)
+    let _ = std.hot.try_box_put<Slot>(handle, move next)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(slot) = std.hot.try_box_take<Slot>(handle) else { return 0u32 }
+    let (next, n) = slot_flush(move slot, mut out)
+    let _ = std.hot.try_box_put<Slot>(handle, move next)
+    n
+}
+
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 256] = [0u8; 256]
+        let h = bw_open_entry(empty, empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_resume(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_notify(h, 5u32, 1u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

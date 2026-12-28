@@ -1,0 +1,382 @@
+/// Unit tests for Phase 1 capabilities: O(N) keyed diff (>8 items), strict CSP,
+/// extended BWOP ops + Cmds + Event parsers, BWC2, BWGL, BWAU, and WorkerReq/WorkerAction.
+namespace web_caps_tests
+
+@derive(Copy, Eq, Show)
+enum M { Ping, Pong }
+
+test "keyed reconciler Map fast path (>8 items)" {
+    let rec = web.Reconciler.new<M>()
+    let ops = web.OpBuf.new()
+    let v0 = web.View.new<M>()
+    v0.ul { v =>
+        for i in 0..20u64 {
+            v.li { v => v.key("k-$i"); v.text("row $i") }
+        }
+    }
+    rec.mount(move v0, mut ops)
+
+    // Remove k-10 and prepend k-99: expect 1 remove, 1 create_el, 1 insert_before.
+    ops.clear()
+    let v1 = web.View.new<M>()
+    v1.ul { v =>
+        v.li { v => v.key("k-99"); v.text("row 99") }
+        for i in 0..20u64 {
+            if i == 10u64 { continue }
+            v.li { v => v.key("k-$i"); v.text("row $i") }
+        }
+    }
+    rec.update(move v1, mut ops)
+    assert ops.count_opcode(web.OP_REMOVE) == 1u32
+    assert ops.count_opcode(web.OP_CREATE_EL) == 1u32
+    assert ops.count_opcode(web.OP_INSERT_BEFORE) == 1u32
+}
+
+test "strict_csp omits executable inline scripts and orders shims before runtime" {
+    let v = web.View.new<web.NoMsg>()
+    v.island<web.NoMsg, M>(
+        web.IslandSpec { name: "hero", src: "/page.wasm", entry: "hero", trigger: .Load },
+        { iv => iv.canvas { iv => iv.id("c") } },
+    )
+    let h = web.Head.new("Blood")
+    h.strict_csp = true
+    h.theme_init = true
+    h.modulepreload("/assets/blood-gpu.js")
+    h.module_script("/assets/blood-gpu.js")
+    h.add_json_ld("{\"@type\":\"WebSite\"}")
+    let html = web.Document.from_view(move h, v).render()
+    assert html.contains("data-bw-theme-init=\"1\"")
+    assert html.contains("data-bw-entry=\"hero\"")
+    assert html.contains("rel=\"modulepreload\"")
+    assert !html.contains("__bw_q")
+    assert !html.contains("localStorage.getItem")
+    assert html.contains("application/ld+json")
+    let shim_pos = html.find("/assets/blood-gpu.js\"></script>") ?? 999999u64
+    let rt_pos = html.find("/blood-dom.js\"></script>") ?? 0u64
+    assert shim_pos < rt_pos
+}
+
+test "Cmds emit_into, IslandHost.emit_cmds_only, and FLAG_HAS_BIN_CMD" {
+    let host = web.IslandHost.new<i32, M>(0i32)
+    host.cmds.prevent_default()
+    host.cmds.stop_propagation()
+    host.cmds.raf(1u32)
+    host.cmds.fetch_get(2u32, "/api/stars")
+    host.cmds.audio_bytes([1u8, 2u8, 3u8])
+    host.cmds.send(.Ping)
+    let buf: [u8; 256] = [0u8; 256]
+    let n = host.emit_cmds_only(mut buf)
+    assert n > 16u32
+    // Header byte 6 is low byte of flags -> FLAG_HAS_BIN_CMD (1).
+    assert (buf[6] & 1u8) == 1u8
+    assert host.ops.count_opcode(web.OP_PREVENT_DEFAULT) == 1u32
+    assert host.ops.count_opcode(web.OP_STOP_PROPAGATION) == 1u32
+    assert host.ops.count_opcode(web.OP_CMD) == 3u32
+    assert host.cmds.host.is_empty()
+    let q = host.take_queued()
+    assert q.len() == 1u64
+    assert q[0] == .Ping
+}
+
+test "Event payload parsers handle valid and short inputs" {
+    let pe = web.PointerEvent.parse("12.5,24,100,200,300,150,7,1,9")
+    assert pe.pointer_id == 7u32 && pe.buttons == 1u32 && pe.mods == 9u32
+    assert pe.x > 12.4 && pe.x < 12.6
+    let ke = web.KeyEvent.parse("ArrowRight\tArrowRight\t2")
+    assert ke.key == "ArrowRight" && ke.mods == web.MOD_CTRL
+    let fr = web.FetchReply.parse("200\n{\"stars\":12000}\nline2")
+    assert fr.status == 200u32 && fr.body == "{\"stars\":12000}\nline2"
+    let bm = web.BroadcastMsg.parse("mute\n1")
+    assert bm.topic == "mute" && bm.data == "1"
+    let fe = web.FrameEvent.parse("1000,16.6,2,1280,800,40")
+    assert fe.dpr > 1.9 && fe.vw > 1279.0
+    let short = web.PointerEvent.parse("")
+    assert short.pointer_id == 0u32
+}
+
+test "BWC2, BWGL, and BWAU frame headers and synth helpers" {
+    let c = web.Canvas2d.new()
+    c.size(320.0, 200.0, 2.0)
+    c.fill_rgba(232u8, 25u8, 44u8, 1.0)
+    c.fill_rect(0.0, 0.0, 100.0, 50.0)
+    let cb = c.to_vec()
+    assert cb[0] == 0x42u8 && cb[1] == 0x57u8 && cb[2] == 0x43u8 && cb[3] == 0x32u8
+    assert c.count == 3u32
+
+    let g = web.GpuBuf.new()
+    g.resize(320.0, 200.0, 2.0)
+    g.create_frag_program(1u32, "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){o=vec4(1.0);}")
+    g.use_program(1u32)
+    g.clear_color(0.0, 0.0, 0.0, 1.0)
+    g.uniform_1i("u_mode", -1i32)
+    g.draw_fullscreen()
+    let gb = g.to_vec()
+    assert gb[0] == 0x42u8 && gb[1] == 0x57u8 && gb[2] == 0x47u8 && gb[3] == 0x4cu8
+    assert g.count == 6u32
+
+    let pcm = web.synth_click(880.0, 0.4)
+    assert pcm.len() > 400u64
+    let a = web.AudioBuf.new()
+    a.unlock()
+    a.load_pcm_f32(1u32, 48000u32, 1u16, pcm)
+    a.play(1u32, 10u32, 0.5, 1.0, 0.0, false, 0.0)
+    let ab = a.to_vec()
+    assert ab[0] == 0x42u8 && ab[1] == 0x57u8 && ab[2] == 0x41u8 && ab[3] == 0x55u8
+    assert a.count == 3u32
+}
+
+test "WorkerReq.parse and WorkerAction.encode round-trip" {
+    let raw = "GET\nhttps://blood-lang.org/api/stars\nblood-lang.org\n/api/stars\n\nblood-lang.org\n0\nUser-Agent: test\n\nhello"
+    let req = web.WorkerReq.parse(raw)
+    assert req.method == "GET"
+    assert req.path == "/api/stars"
+    assert !req.any_host
+    assert (req.header("user-agent") ?? "") == "test"
+    assert req.body == "hello"
+
+    let redir = web.WorkerAction.redirect(301u16, "https://blood-lang.org/").encode()
+    assert redir.starts_with("REDIRECT 301 https://blood-lang.org/\n")
+    let js = web.WorkerAction.json(200u16, "{\"ok\":true}").encode()
+    assert js.starts_with("REPLY 200\n")
+    assert js.contains("{\"ok\":true}")
+}
+
+@derive(Copy, Eq, Show)
+enum Req { CopyReset, StarPoll, Row(u32) }
+
+test "HostEvent.decode covers every HOST_* kind" {
+    let frame = web.HostEvent.decode(web.HOST_RAF.to_u32(), 4u32, "1000,16,2,1280,800,40")
+    assert frame is web.HostEvent.Frame(id, fe) && id == 4u32 && fe.dt_ms == 16.0 && fe.vw == 1280.0
+    assert web.HostEvent.decode(web.HOST_TIMEOUT.to_u32(), 5u32, "") == web.HostEvent.Timeout(5u32)
+    let ok = web.HostEvent.decode(web.HOST_FETCH_OK.to_u32(), 6u32, "404\na\nb")
+    assert ok == web.HostEvent.FetchOk(6u32, web.FetchReply { status: 404u32, body: "a\nb" })
+    assert web.HostEvent.decode(web.HOST_FETCH_ERR.to_u32(), 6u32, "offline") == web.HostEvent.FetchErr(6u32, "offline")
+    let size = web.ResizeEvent { width: 320.0, height: 200.0, dpr: 2.0 }
+    assert web.HostEvent.decode(web.HOST_RESIZE.to_u32(), 1u32, "320,200,2") == web.HostEvent.Resize(1u32, size)
+    let seen = web.VisibleEvent { visible: true, ratio: 0.5 }
+    assert web.HostEvent.decode(web.HOST_VISIBLE.to_u32(), 2u32, "1,0.5") == web.HostEvent.Visible(2u32, seen)
+    assert web.HostEvent.decode(web.HOST_MEDIA.to_u32(), 3u32, "1") == web.HostEvent.Media(3u32, true)
+    assert web.HostEvent.decode(web.HOST_VISIBILITY_CHANGE.to_u32(), 4u32, "0") == web.HostEvent.Visibility(false)
+    assert web.HostEvent.decode(web.HOST_POPSTATE.to_u32(), 0u32, "/docs?q=1") == web.HostEvent.PopState("/docs?q=1")
+    assert web.HostEvent.decode(web.HOST_STORAGE.to_u32(), 7u32, "dark") == web.HostEvent.Storage(7u32, "dark")
+    let rect = web.Rect { left: 1.0, top: 2.0, width: 3.0, height: 4.0, dpr: 1.0 }
+    assert web.HostEvent.decode(web.HOST_MEASURE.to_u32(), 8u32, "1,2,3,4,1") == web.HostEvent.Measure(8u32, rect)
+    assert web.HostEvent.decode(web.HOST_FONTS_READY.to_u32(), 9u32, "1") == web.HostEvent.FontsReady(9u32)
+    assert web.HostEvent.decode(web.HOST_WINDOW_RESIZE.to_u32(), 0u32, "320,200,2") == web.HostEvent.WindowResize(size)
+    let key = web.HostEvent.decode(web.HOST_WINDOW_KEY.to_u32(), 6u32, "a\tKeyA\t2\t1")
+    assert key is web.HostEvent.WindowKey(id, ke) && id == 6u32 && ke.code == "KeyA" && ke.mods == web.MOD_CTRL && ke.repeat
+    let mute = web.HostEvent.decode(web.HOST_CUSTOM.to_u32(), 0u32, "mute\n1")
+    assert mute == web.HostEvent.Broadcast(web.BroadcastMsg { topic: "mute", data: "1" })
+    assert web.HostEvent.decode(web.HOST_GPU_CONTEXT_LOST.to_u32(), 0u32, "1") == web.HostEvent.GpuContextLost(0u32, true)
+    let scroll = web.HostEvent.decode(web.HOST_WINDOW_SCROLL.to_u32(), 0u32, "40,0,2000,800")
+    assert scroll is web.HostEvent.WindowScroll(se) && se.top == 40.0 && se.client_h == 800.0
+    assert web.HostEvent.decode(web.HOST_WINDOW_BLUR.to_u32(), 0u32, "") == web.HostEvent.WindowBlur
+    assert web.HostEvent.decode(web.HOST_AUDIO_MSG.to_u32(), 1u32, "ended") == web.HostEvent.Audio(1u32, "ended")
+    let port = web.HostEvent.decode(web.HOST_PORT.to_u32(), 0u32, "ed\nchange\na\nb")
+    assert port == web.HostEvent.Port(web.PortEvent { id: "ed", event: "change", data: "a\nb" })
+    assert web.HostEvent.decode(0u32, 1u32, "x") == web.HostEvent.Unknown(0u32, 1u32, "x")
+    // 257 must not wrap around to HOST_RAF.
+    assert web.HostEvent.decode(257u32, 1u32, "x") == web.HostEvent.Unknown(257u32, 1u32, "x")
+}
+
+test "EffectTable frees once ids, keeps sub ids, and forgets cancelled ids" {
+    let reqs = web.EffectTable.new<Req>()
+    let reset = reqs.once(.CopyReset)
+    let poll = reqs.sub(.StarPoll)
+    let row = reqs.once(.Row(3u32))
+    assert reset != 0u32 && reset != poll && poll != row && reset != row
+    assert reqs.len() == 3u64
+
+    assert reqs.get(reset) == .Some(Req.CopyReset)
+    assert reqs.take(reset) == .Some(Req.CopyReset)
+    assert reqs.take(reset) == .None
+
+    assert reqs.take(poll) == .Some(Req.StarPoll)
+    assert reqs.take(poll) == .Some(Req.StarPoll)
+
+    assert reqs.cancel(row)
+    assert !reqs.cancel(row)
+    assert reqs.take(row) == .None
+
+    assert reqs.cancel(poll)
+    assert reqs.len() == 0u64
+    let again = reqs.once(.CopyReset)
+    assert again != reset && again != poll && again != row
+
+    // `replace` needs `std.Storable`, so this also proves the table can live in `std.hot`.
+    let moved = std.mem.replace(mut reqs, web.EffectTable.new<Req>())
+    assert moved.len() == 1u64 && reqs.len() == 0u64
+}
+
+test "Viewport folds only the events observed under its id" {
+    let cmds = web.Cmds.new<M>()
+    cmds.observe_viewport(9u32, "#cv", "")
+    assert cmds.host.len() == 4u64
+    assert cmds.host[0].req_id == 9u32 && cmds.host[1].req_id == 9u32
+    assert cmds.host[2].req_id == 9u32 && cmds.host[3].req_id == 9u32
+
+    let vp = web.Viewport.new()
+    assert !vp.is_active()
+    assert vp.apply(9u32, web.HostEvent.decode(web.HOST_VISIBLE.to_u32(), 9u32, "1,1"))
+    assert vp.apply(9u32, web.HostEvent.decode(web.HOST_RESIZE.to_u32(), 9u32, "640,480,2"))
+    assert vp.is_active() && vp.size.width == 640.0
+    assert !vp.apply(9u32, web.HostEvent.decode(web.HOST_MEDIA.to_u32(), 5u32, "1"))
+    assert !vp.reduced
+    assert vp.apply(9u32, web.HostEvent.decode(web.HOST_MEDIA.to_u32(), 9u32, "1"))
+    assert vp.reduced
+    assert vp.apply(9u32, web.HostEvent.decode(web.HOST_VISIBILITY_CHANGE.to_u32(), 9u32, "0"))
+    assert !vp.is_active()
+    assert !vp.apply(9u32, web.HostEvent.decode(web.HOST_TIMEOUT.to_u32(), 9u32, ""))
+}
+
+test "ClickEvent.parse defaults to a plain left click" {
+    assert web.ClickEvent.parse("").is_plain_left()
+    assert web.ClickEvent.parse("0,0").is_plain_left()
+    let meta = web.ClickEvent.parse("8,0")
+    assert meta.mods == web.MOD_META && !meta.is_plain_left()
+    let middle = web.ClickEvent.parse("0,1")
+    assert middle.button == 1u32 && !middle.is_plain_left()
+}
+
+test "Cmds.fetch and fetch_abort wire format" {
+    let req = web.FetchReq.new("POST", "/api/save")
+    req.header("content-type", "application/json")
+    req.header("x-note", "a\r\nx-evil: 1")
+    req.body = "{\"a\":1}\n\nrest"
+    let want = "POST\n/api/save\ncontent-type: application/json\nx-note: ax-evil: 1\n\n{\"a\":1}\n\nrest"
+    assert std.text.from_utf8_lossy(req.encode()) == want
+    assert std.text.from_utf8_lossy(web.FetchReq.new("GET", "/x").encode()) == "GET\n/x\n\n"
+
+    let cmds = web.Cmds.new<M>()
+    cmds.fetch(7u32, req)
+    cmds.fetch_abort(7u32)
+    assert cmds.host.len() == 2u64
+    let ops = web.OpBuf.new()
+    cmds.emit_into(mut ops)
+    let raw = ops.to_vec()
+    // flags (6..8) have only FLAG_UTF16_OFFSETS: both payloads are text. Ops start at 16: OP_CMD, kind, req_id, off, len.
+    assert raw[6u64].to_u16() == web.FLAG_UTF16_OFFSETS
+    assert raw[16u64] == web.OP_CMD && raw[17u64] == web.CMD_FETCH_EX && raw[18u64] == 7u8
+    assert raw[19u64] == 0u8 && raw[20u64].to_u64() == want.len()
+    assert raw[21u64] == web.OP_CMD && raw[22u64] == web.CMD_FETCH_ABORT && raw[23u64] == 7u8
+    assert raw[25u64] == 0u8
+}
+
+test "owned canvas, gpu, and audio batches encode exactly like the borrowed forms" {
+    let data: Vec<u8> = [7u8, 0u8, 255u8, 10u8, 42u8]
+    let a = web.Cmds.new<M>()
+    a.set_title("before")
+    a.canvas2d_bytes("#cv", data)
+    a.gpu_bytes("#gl", data)
+    a.audio_bytes(data)
+    a.set_title("after")
+    let ops_a = web.OpBuf.new()
+    a.emit_into(mut ops_a)
+
+    let b = web.Cmds.new<M>()
+    b.set_title("before")
+    b.canvas2d_owned("#cv", data.clone())
+    b.gpu_owned("#gl", data.clone())
+    b.audio_owned(move data)
+    b.set_title("after")
+    let ops_b = web.OpBuf.new()
+    b.emit_into(mut ops_b)
+
+    assert ops_b.count == 5u32
+    assert ops_b.count_opcode(web.OP_CMD) == 5u32
+    let raw_a = ops_a.to_vec()
+    let raw_b = ops_b.to_vec()
+    assert raw_a.view_of().eq(raw_b.view_of())
+
+    let out: [u8; 256] = [0u8; 256]
+    let n = ops_b.write_into(mut out).to_u64()
+    assert n == raw_b.len()
+    assert out[0u64..n].eq(raw_b.view_of())
+}
+
+test "WorkerAction.ReplyBytes and Stream encoding" {
+    let png = web.WorkerAction.bytes(200u16, "image/png", [0u8, 255u8, 10u8, 128u8]).encode()
+    assert png == "REPLY_B64 200\nH:content-type:image/png\n\nAP8KgA=="
+
+    let sse = web.WorkerAction.sse(3u32, "data: hi\n\n", 250u32).encode()
+    assert sse.starts_with("STREAM 3 200 250\nH:content-type:text/event-stream\n")
+    assert sse.ends_with("\n\ndata: hi\n\n")
+}
+
+test "KeyEvent.parse reads optional composing field" {
+    let four = web.KeyEvent.parse("Enter\tEnter\t0\t1")
+    assert four.key == "Enter" && four.repeat && !four.composing
+    let comp = web.KeyEvent.parse("Enter\tEnter\t0\t0\t1")
+    assert !comp.repeat && comp.composing
+    let plain = web.KeyEvent.parse("Enter\tEnter\t0\t0\t0")
+    assert !plain.composing
+}
+
+test "PortEvent.parse, Cmds.port, and Cmds.navigate" {
+    let pe = web.PortEvent.parse("editor\nchange\nline1\nline2\n")
+    assert pe.id == "editor" && pe.event == "change" && pe.data == "line1\nline2\n"
+    let short = web.PortEvent.parse("editor\nready")
+    assert short.id == "editor" && short.event == "ready" && short.data == ""
+    let decoded = web.HostEvent.decode(web.HOST_PORT.to_u32(), 0u32, "map\nmove\n1\n2")
+    assert decoded == web.HostEvent.Port(web.PortEvent { id: "map", event: "move", data: "1\n2" })
+
+    let cmds = web.Cmds.new<M>()
+    cmds.port("editor", "set\nhello")
+    cmds.navigate("/docs/intro")
+    assert cmds.prevent_def
+    assert cmds.host.len() == 2u64
+    assert cmds.host[0].kind == web.CMD_PORT && cmds.host[0].req_id == 0u32 && !cmds.host[0].is_bin
+    assert std.text.from_utf8_lossy(cmds.host[0].payload) == "editor\nset\nhello"
+    assert cmds.host[1].kind == web.CMD_PUSH_STATE && cmds.host[1].req_id == 0u32
+    assert std.text.from_utf8_lossy(cmds.host[1].payload) == "/docs/intro"
+}
+
+test "classify_link_click handles internal, external, spoofed, modified, and non-HTTP links" {
+    let plain = web.ClickEvent { mods: 0u32, button: 0u32 }
+    let ctrl = web.ClickEvent { mods: web.MOD_CTRL, button: 0u32 }
+    let middle = web.ClickEvent { mods: 0u32, button: 1u32 }
+    let origin = "https://example.com"
+
+    assert web.classify_link_click("/docs?q=1#top", plain, origin) == web.UrlRequest.Internal("/docs?q=1#top")
+    assert web.classify_link_click("items/1", plain, origin) == web.UrlRequest.Internal("items/1")
+    assert web.classify_link_click("./about", plain, origin) == web.UrlRequest.Internal("./about")
+    assert web.classify_link_click("items/a:b", plain, origin) == web.UrlRequest.Internal("items/a:b")
+
+    assert web.classify_link_click("https://example.com", plain, origin) == web.UrlRequest.Internal("/")
+    assert web.classify_link_click("https://example.com/a?b=1", plain, origin) == web.UrlRequest.Internal("/a?b=1")
+    assert web.classify_link_click("https://example.com?b=1", plain, origin) == web.UrlRequest.Internal("/?b=1")
+    assert web.classify_link_click("https://example.com#sec", plain, origin) == web.UrlRequest.Internal("/#sec")
+
+    assert web.classify_link_click("https://example.com.evil.test/a", plain, origin) == web.UrlRequest.External("https://example.com.evil.test/a")
+    assert web.classify_link_click("https://example.com:8443/a", plain, origin) == web.UrlRequest.External("https://example.com:8443/a")
+    assert web.classify_link_click("https://other.test/x", plain, origin) == web.UrlRequest.External("https://other.test/x")
+    assert web.classify_link_click("//cdn.example.com/x", plain, origin) == web.UrlRequest.External("//cdn.example.com/x")
+
+    assert web.classify_link_click("/docs", ctrl, origin) == web.UrlRequest.Ignore
+    assert web.classify_link_click("/docs", middle, origin) == web.UrlRequest.Ignore
+    assert web.classify_link_click("", plain, origin) == web.UrlRequest.Ignore
+    assert web.classify_link_click("#frag", plain, origin) == web.UrlRequest.Ignore
+    assert web.classify_link_click("mailto:hi@example.com", plain, origin) == web.UrlRequest.Ignore
+    assert web.classify_link_click("javascript:void(0)", plain, origin) == web.UrlRequest.Ignore
+}
+
+priv fn mount_test_init(mut s: i32, mut cmds: web.Cmds<M>) {
+    s = 7i32
+    cmds.set_title("ready")
+}
+
+priv fn mount_test_draw(s: i32, mut v: web.View<M>) {
+    v.span { v => v.text("$s") }
+}
+
+test "IslandHost.mount_with clears stale cmds, runs init, and mounts drawn view" {
+    let host = web.IslandHost.new<i32, M>(0i32)
+    host.cmds.set_title("stale")
+    let buf: [u8; 256] = [0u8; 256]
+    let n = host.mount_with(mount_test_init, mount_test_draw, mut buf)
+    assert n > 16u32
+    assert host.state == 7i32
+    assert host.ops.count_opcode(web.OP_CREATE_EL) == 1u32
+    assert host.ops.count_opcode(web.OP_CMD) == 1u32
+    assert host.cmds.host.is_empty()
+}
