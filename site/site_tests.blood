@@ -1,0 +1,53 @@
+/// Unit tests verifying SSR output, SEO metadata, sections, and island markers.
+namespace portfolio_site
+
+test "home document renders all portfolio sections, islands, and SEO tags" {
+    let doc = build_home_document(PageConfig {
+        css_url: "/assets/styles.test.css",
+        wasm_url: "/assets/portfolio.test.wasm",
+        ga_js_url: "/assets/analytics.test.js",
+        ga_id: "G-TEST1234",
+        canonical: "https://jorgedelgadillo.com/",
+        year: "2026",
+    })
+    let html = doc.render()
+
+    // SEO & metadata
+    assert(html.contains("<title>Jorge Delgadillo — Fullstack Software Engineer (React, Python, AWS)</title>"))
+    assert(html.contains("rel=\"canonical\" href=\"https://jorgedelgadillo.com/\""))
+    assert(html.contains("application/ld+json"))
+    assert(html.contains("name=\"ga-id\" content=\"G-TEST1234\""))
+    assert(html.contains("fonts.googleapis.com"))
+
+    // All 5 main sections + header monogram
+    assert(html.contains("id=\"hero\""))
+    assert(html.contains("id=\"about\""))
+    assert(html.contains("id=\"experience\""))
+    assert(html.contains("id=\"projects\""))
+    assert(html.contains("id=\"footer\""))
+
+    // Key portfolio content
+    assert(html.contains("Heron Intelligence"))
+    assert(html.contains("Instawork"))
+    assert(html.contains("Translatly"))
+    assert(html.contains("LazyWhats"))
+    assert(html.contains("/jorge_delgadillo_resume.pdf"))
+
+    // Both resumable WASM islands share one module
+    assert(html.contains("data-bw-island=\"header\""))
+    assert(html.contains("data-bw-island=\"hero-contact\""))
+    assert(html.contains("/assets/portfolio.test.wasm"))
+}
+
+test "home document omits ga-id meta when GA_ID is empty" {
+    let doc = build_home_document(PageConfig {
+        css_url: "/assets/styles.test.css",
+        wasm_url: "/assets/portfolio.test.wasm",
+        ga_js_url: "/assets/analytics.test.js",
+        ga_id: "",
+        canonical: "https://jorgedelgadillo.com/",
+        year: "2026",
+    })
+    let html = doc.render()
+    assert(!html.contains("name=\"ga-id\""))
+}

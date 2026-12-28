@@ -1,0 +1,90 @@
+/// Static site generator entrypoint for jd-portfolio.
+/// Emits `dist/` (or `args[0]`) with hashed CSS, shared `portfolio.wasm`, `blood-dom.min.js`,
+/// `public/` static assets, and pre-rendered HTML with in-place island hydration.
+namespace portfolio_site
+
+pub fn build_home_document(cfg: PageConfig) -> web.Document {
+    let v = web.View.new<web.NoMsg>()
+    draw_home_view(cfg.wasm_url, cfg.year, mut v)
+    let h = build_head(cfg)
+    web.Document.from_view(move h, v)
+}
+
+priv fn require_file(path: str, hint: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? {
+        return true
+    }
+    std.sys.Stdio.eprintln("portfolio build failed: missing required file '$path'")
+    std.sys.Stdio.eprintln("  hint: $hint")
+    false
+}
+
+priv fn read_ga_id() -> str needs { std.sys.Env } {
+    let primary = std.sys.Env.var("GA_ID") ?? ""
+    if !primary.trim().is_empty() { return primary.trim() }
+    let compat = std.sys.Env.var("VITE_GA_ID") ?? ""
+    compat.trim()
+}
+
+priv fn read_build_year() -> str needs { std.sys.Env } {
+    let y = std.sys.Env.var("BUILD_YEAR") ?? ""
+    if !y.trim().is_empty() { return y.trim() }
+    "2026"
+}
+
+priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let out_dir = if args.len() > 0u64 { args[0].clone() } else { "dist" }
+
+    let has_css = require_file("target/styles.css", "tailwindcss -i styles/input.css -o target/styles.css --minify")?
+    let has_wasm = require_file("target/portfolio.wasm", "blood build portfolio_app.root -o target/portfolio.wasm --emit cdylib --target wasm32-unknown-unknown --opt z")?
+    let has_js = require_file("vendor/blood-web/js/blood-dom.min.js", "check vendor/blood-web/js/blood-dom.min.js")?
+    let has_ga = require_file("scripts/ga.js", "check scripts/ga.js")?
+    if !has_css || !has_wasm || !has_js || !has_ga {
+        return false
+    }
+
+    let site = web_build.Site.new(out_dir)
+    site.origin = "https://jorgedelgadillo.com"
+    site.public_dir = "public"
+    site.runtime_file = "vendor/blood-web/js/blood-dom.min.js"
+    // Preserve custom public/robots.txt and public/sitemap.xml verbatim.
+    site.emit_robots = false
+    site.emit_sitemap = false
+    site.emit_manifest = false
+
+    let css_url = site.add_asset("styles.css", "target/styles.css")?
+    let wasm_url = site.add_asset("portfolio.wasm", "target/portfolio.wasm")?
+    let ga_js_url = site.add_asset("analytics.js", "scripts/ga.js")?
+
+    let ga_id = read_ga_id()
+    let year = read_build_year()
+
+    site.add_page(
+        "/",
+        build_home_document(PageConfig {
+            css_url: move css_url,
+            wasm_url: move wasm_url,
+            ga_js_url: move ga_js_url,
+            ga_id: move ga_id,
+            canonical: site.canonical("/"),
+            year: move year,
+        }),
+    )
+
+    let rep = site.build()?
+    std.sys.Stdio.write_out(rep.format_table())?
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try { run_build()? } catch {
+            e => {
+                std.sys.Stdio.eprintln("portfolio build failed: $e")
+                false
+            }
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

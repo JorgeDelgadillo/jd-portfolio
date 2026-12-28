@@ -1,0 +1,13 @@
+/// Static site generator for jd-portfolio (SSG + Tier 2 resumable islands).
+Package {
+    name: "portfolio_site"
+    src: "."
+    entry: "portfolio_site.main"
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+        Dep { name: "portfolio_app", caps: [] }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+}

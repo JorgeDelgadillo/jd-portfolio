@@ -1,0 +1,93 @@
+/// SEO `<head>`, Open Graph, Twitter Card, Fonts, and JSON-LD `@graph`
+/// (ported 1-1 from `index.html`).
+namespace portfolio_site
+
+priv const GOOGLE_FONTS_URL: str = "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500;9..144,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;700&display=swap"
+
+pub fn portfolio_json_ld() -> str {
+    "{\"@context\":\"https://schema.org\",\"@graph\":[{\"@type\":\"Person\",\"@id\":\"https://jorgedelgadillo.com/#person\",\"name\":\"Jorge Delgadillo\",\"givenName\":\"Jorge\",\"familyName\":\"Delgadillo\",\"url\":\"https://jorgedelgadillo.com/\",\"image\":\"https://jorgedelgadillo.com/avatar.jpg\",\"jobTitle\":\"Fullstack Software Engineer\",\"description\":\"Fullstack Software Engineer with 5+ years of experience specializing in React, TypeScript, Python, AWS, payments infrastructure (Stripe, Hyperwallet), and AI automation (LangChain, n8n). Based in Querétaro, Mexico, working remotely with international teams.\",\"email\":\"mailto:jorgdelgadillo@gmail.com\",\"address\":{\"@type\":\"PostalAddress\",\"addressLocality\":\"Querétaro\",\"addressRegion\":\"QRO\",\"addressCountry\":\"MX\"},\"nationality\":{\"@type\":\"Country\",\"name\":\"Mexico\"},\"knowsAbout\":[\"React\",\"TypeScript\",\"JavaScript\",\"Python\",\"Django\",\"React Native\",\"Kotlin\",\"Swift\",\"Node.js\",\"AWS\",\"Docker\",\"PostgreSQL\",\"MongoDB\",\"Stripe\",\"Hyperwallet\",\"LangChain\",\"GraphQL\",\"Kubernetes\",\"n8n\"],\"sameAs\":[\"https://github.com/JorgeDelgadillo\",\"https://www.linkedin.com/in/jorge-delgadillo/\",\"https://x.com/KrJorgeD\"]},{\"@type\":\"WebSite\",\"@id\":\"https://jorgedelgadillo.com/#website\",\"url\":\"https://jorgedelgadillo.com/\",\"name\":\"Jorge Delgadillo — Portfolio\",\"description\":\"Portfolio of Jorge Delgadillo, Fullstack Software Engineer (React, TypeScript, Python, AWS).\",\"inLanguage\":\"en\",\"publisher\":{\"@id\":\"https://jorgedelgadillo.com/#person\"}},{\"@type\":\"ProfilePage\",\"@id\":\"https://jorgedelgadillo.com/#webpage\",\"url\":\"https://jorgedelgadillo.com/\",\"name\":\"Jorge Delgadillo — Fullstack Software Engineer\",\"isPartOf\":{\"@id\":\"https://jorgedelgadillo.com/#website\"},\"about\":{\"@id\":\"https://jorgedelgadillo.com/#person\"},\"mainEntity\":{\"@id\":\"https://jorgedelgadillo.com/#person\"},\"primaryImageOfPage\":{\"@id\":\"https://jorgedelgadillo.com/#person\"}}]}"
+}
+
+pub struct PageConfig {
+    pub css_url: str
+    pub wasm_url: str
+    pub ga_js_url: str
+    pub ga_id: str
+    pub canonical: str
+    pub year: str
+}
+
+pub fn build_head(cfg: PageConfig) -> web.Head {
+    let h = web.Head.new("Jorge Delgadillo — Fullstack Software Engineer (React, Python, AWS)")
+    h.description = "Jorge Delgadillo is a Fullstack Software Engineer with 5+ years of experience in React, TypeScript, Python, AWS, payments infrastructure (Stripe, Hyperwallet), and AI automation. Based in Querétaro, Mexico. View experience, projects, and résumé."
+    h.canonical = cfg.canonical.clone()
+    h.theme_color = "#f4ede0"
+    h.color_scheme = "light dark"
+    h.robots = "index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    h.view_transitions = false
+    h.theme_init = true
+
+    // Icons & manifest
+    h.favicon_svg("/jd-logo.svg")
+    h.links.push(web.LinkTag { rel: "apple-touch-icon", href: "/jd-logo.svg" })
+    h.links.push(web.LinkTag { rel: "mask-icon", href: "/jd-logo.svg" })
+    h.manifest("/site.webmanifest")
+
+    // Identity links (rel="me")
+    h.links.push(web.LinkTag { rel: "me", href: "https://github.com/JorgeDelgadillo" })
+    h.links.push(web.LinkTag { rel: "me", href: "https://www.linkedin.com/in/jorge-delgadillo/" })
+    h.links.push(web.LinkTag { rel: "me", href: "https://x.com/KrJorgeD" })
+    h.links.push(web.LinkTag { rel: "me", href: "mailto:jorgdelgadillo@gmail.com" })
+
+    // Google Fonts: Fraunces + Inter + JetBrains Mono
+    h.links.push(web.LinkTag { rel: "preconnect", href: "https://fonts.googleapis.com" })
+    h.links.push(web.LinkTag { rel: "preconnect", href: "https://fonts.gstatic.com", crossorigin: true })
+    h.stylesheet(GOOGLE_FONTS_URL)
+    h.stylesheet(cfg.css_url)
+
+    // Primary SEO & geo hints
+    h.meta("author", "Jorge Delgadillo")
+    h.meta("googlebot", "index, follow")
+    h.meta("geo.region", "MX-QRO")
+    h.meta("geo.placename", "Querétaro, Mexico")
+
+    // Open Graph (profile)
+    h.og = web.OgMeta {
+        kind: "profile",
+        locale: "en_US",
+        site_name: "Jorge Delgadillo — Portfolio",
+        title: "Jorge Delgadillo — Fullstack Software Engineer",
+        description: "Fullstack Software Engineer with 5+ years of experience. React, TypeScript, Python, AWS, payments infrastructure, and AI automation. Based in Querétaro, Mexico.",
+        url: cfg.canonical.clone(),
+        image: "/avatar.jpg",
+        image_alt: "Portrait of Jorge Delgadillo",
+    }
+    h.meta_prop("profile:first_name", "Jorge")
+    h.meta_prop("profile:last_name", "Delgadillo")
+    h.meta_prop("profile:username", "jorgedelgadillo")
+
+    // Twitter Card
+    h.twitter = web.TwitterMeta {
+        card: "summary_large_image",
+        site: "@KrJorgeD",
+        title: "Jorge Delgadillo — Fullstack Software Engineer",
+        description: "React, TypeScript, Python, AWS. Payments infrastructure, AI automation, and mobile. Experience, projects, and contact.",
+        image: "/avatar.jpg",
+    }
+    h.meta("twitter:creator", "@KrJorgeD")
+
+    // Optional Google Analytics ID (read by scripts/ga.js when non-empty)
+    if !cfg.ga_id.is_empty() {
+        h.meta("ga-id", cfg.ga_id)
+    }
+
+    // Structured data (@graph)
+    h.add_json_ld(portfolio_json_ld())
+
+    // Runtime canonical URL hydrator + optional GA4 module
+    if !cfg.ga_js_url.is_empty() {
+        h.module_script(cfg.ga_js_url)
+    }
+
+    h
+}
