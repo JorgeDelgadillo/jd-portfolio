@@ -145,7 +145,7 @@ pub fn portfolio_projects() -> Vec<ProjectItem> {
             title: "JD Portfolio",
             description: "This very site — built to showcase my work, experience, and projects with a restrained, vintage-modern interface and a responsive layout.",
             image: "/screenshot_portfolio.png",
-            technologies: ["React", "TypeScript", "Vite", "Tailwind", "SCSS"],
+            technologies: ["Blood", "WebAssembly", "blood-web", "Tailwind"],
             link: "https://github.com/JorgeDelgadillo/jd-portfolio",
         },
         ProjectItem {
