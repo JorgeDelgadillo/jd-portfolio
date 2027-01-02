@@ -43,7 +43,7 @@ Production builds compile everything in a multi-stage Dockerfile and serve the g
 ## Environment Variables
 
 - `GA_ID` (or `VITE_GA_ID` for backwards compatibility) — Optional Google Analytics 4 Measurement ID embedded at build time.
-- `BUILD_YEAR` — Optional copyright year override (defaults to current year in `scripts/build.sh`).
+- `BUILD_YEAR` — Set to pin the copyright year. By default, the HTML includes the build year and the browser updates it to the visitor’s current year on page load, without a rebuild.
 
 ## License
 

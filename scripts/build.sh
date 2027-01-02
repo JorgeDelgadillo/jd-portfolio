@@ -21,4 +21,4 @@ echo "==> Building static site generator (portfolio_site.main -> target/portfoli
 "$BLOOD_BIN" build portfolio_site.main -o target/portfolio-build
 
 echo "==> Generating static site -> $OUT_DIR"
-BUILD_YEAR="${BUILD_YEAR:-$(date +%Y)}" ./target/portfolio-build "$OUT_DIR"
+DEFAULT_BUILD_YEAR="$(date +%Y)" ./target/portfolio-build "$OUT_DIR"

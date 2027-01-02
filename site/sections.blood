@@ -544,7 +544,12 @@ priv fn draw_footer(year: str, mut v: web.View<web.NoMsg>) {
             v.div { v =>
                 v.class("mt-8 text-[12px] text-ink-muted dark:text-cream-muted flex flex-col sm:flex-row justify-between gap-2")
                 v.p { v =>
-                    v.text("© $year Jorge Delgadillo. All rights reserved.")
+                    v.text("© ")
+                    v.span { v =>
+                        v.id("copyright-year")
+                        v.text(year)
+                    }
+                    v.text(" Jorge Delgadillo. All rights reserved.")
                 }
                 v.p { v =>
                     v.text("Designed & built with care — Blood, WebAssembly & Tailwind.")

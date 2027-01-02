@@ -14,6 +14,7 @@ pub struct PageConfig {
     pub ga_js_url: str
     pub ga_id: str
     pub canonical: str
+    pub year_js_url: str
     pub year: str
 }
 
@@ -83,6 +84,10 @@ pub fn build_head(cfg: PageConfig) -> web.Head {
 
     // Structured data (@graph)
     h.add_json_ld(portfolio_json_ld())
+
+    if !cfg.year_js_url.is_empty() {
+        h.module_script(cfg.year_js_url)
+    }
 
     // Runtime canonical URL hydrator + optional GA4 module
     if !cfg.ga_js_url.is_empty() {
