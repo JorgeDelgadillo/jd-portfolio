@@ -7,6 +7,7 @@ test "home document renders all portfolio sections, islands, and SEO tags" {
         wasm_url: "/assets/portfolio.test.wasm",
         ga_js_url: "/assets/analytics.test.js",
         ga_id: "G-TEST1234",
+        year_js_url: "/assets/year.test.js",
         canonical: "https://jorgedelgadillo.com/",
         year: "2026",
     })
@@ -25,6 +26,8 @@ test "home document renders all portfolio sections, islands, and SEO tags" {
     assert(html.contains("id=\"experience\""))
     assert(html.contains("id=\"projects\""))
     assert(html.contains("id=\"footer\""))
+    assert(html.contains("© <span id=\"copyright-year\">2026</span> Jorge Delgadillo. All rights reserved."))
+    assert(html.contains("src=\"/assets/year.test.js\""))
 
     // Key portfolio content
     assert(html.contains("Heron Intelligence"))
@@ -45,9 +48,12 @@ test "home document omits ga-id meta when GA_ID is empty" {
         wasm_url: "/assets/portfolio.test.wasm",
         ga_js_url: "/assets/analytics.test.js",
         ga_id: "",
+        year_js_url: "",
         canonical: "https://jorgedelgadillo.com/",
         year: "2026",
     })
     let html = doc.render()
     assert(!html.contains("name=\"ga-id\""))
+    assert(html.contains("id=\"copyright-year\">2026</span>"))
+    assert(!html.contains("src=\"\""))
 }

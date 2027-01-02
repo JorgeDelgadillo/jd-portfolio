@@ -26,12 +26,6 @@ priv fn read_ga_id() -> str needs { std.sys.Env } {
     compat.trim()
 }
 
-priv fn read_build_year() -> str needs { std.sys.Env } {
-    let y = std.sys.Env.var("BUILD_YEAR") ?? ""
-    if !y.trim().is_empty() { return y.trim() }
-    "2026"
-}
-
 priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let out_dir = if args.len() > 0u64 { args[0].clone() } else { "dist" }
@@ -58,7 +52,9 @@ priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fai
     let ga_js_url = site.add_asset("analytics.js", "scripts/ga.js")?
 
     let ga_id = read_ga_id()
-    let year = read_build_year()
+    let year_override = (std.sys.Env.var("BUILD_YEAR") ?? "").trim()
+    let year = if year_override.is_empty() { std.sys.Env.var("DEFAULT_BUILD_YEAR") ?? "" } else { year_override.clone() }
+    let year_js_url = if year_override.is_empty() { site.add_asset("year.js", "scripts/year.js")? } else { "" }
 
     site.add_page(
         "/",
@@ -68,6 +64,7 @@ priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fai
             ga_js_url: move ga_js_url,
             ga_id: move ga_id,
             canonical: site.canonical("/"),
+            year_js_url: move year_js_url,
             year: move year,
         }),
     )
